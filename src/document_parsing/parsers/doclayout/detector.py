@@ -77,7 +77,7 @@ class DocLayoutDetector:
         except ImportError as exc:
             raise RuntimeError(
                 "DocLayout-YOLO is required for image parsing. "
-                "Install requirements-document-parsing.txt."
+                "Install requirements.txt."
             ) from exc
 
         model_class = getattr(module, "YOLOv10")
@@ -103,7 +103,7 @@ class DocLayoutDetector:
             processed_images += len(batch)
             if (
                 processed_images == 1
-                or processed_images % 25 == 0
+                or processed_images % 10 == 0
                 or processed_images == total_images
             ):
                 print(
@@ -129,7 +129,7 @@ class DocLayoutDetector:
         except ImportError as exc:
             raise RuntimeError(
                 "DocLayout-YOLO is required for image parsing. "
-                "Install requirements-document-parsing.txt."
+                "Install requirements.txt."
             ) from exc
 
         groups = list(documents)
@@ -166,7 +166,7 @@ class DocLayoutDetector:
                     processed_images += len(batch)
                     if (
                         processed_images == 1
-                        or processed_images % 25 == 0
+                        or processed_images % 10 == 0
                         or processed_images == total_images
                     ):
                         print(
