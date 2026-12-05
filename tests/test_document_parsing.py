@@ -19,14 +19,18 @@ from document_parsing.config import (
 )
 from document_parsing.input import InputType, resolve_input_type
 from document_parsing.models import ParsedComponent, ParsedPage
-from document_parsing.extractors import FineComponentDispatcher
+from document_parsing.extractors import FineComponentDispatcher, FineExtraction
 from document_parsing.extractors.image import (
     ImageFineExtractor,
     OpenAICompatibleVLMProvider,
     VLM_RESPONSE_SCHEMA,
     VLMResponse,
     VLMTruncatedError,
+)
+from document_parsing.extractors.image.extractor import (
     _clip_box,  # pyright: ignore[reportPrivateUsage]
+)
+from document_parsing.extractors.image.models import (
     _normalized_bbox,  # pyright: ignore[reportPrivateUsage]
 )
 from document_parsing.parsers.doclayout import DocLayoutAdapter, DocLayoutDetector
@@ -53,8 +57,8 @@ class _EmptyImageExtractor:
         component: ParsedComponent,
         page: ParsedPage,
         ocr_blocks: Sequence[OCRBlock],
-    ) -> list[ParsedComponent]:
-        return []
+    ) -> FineExtraction:
+        return FineExtraction(children=[])
 
 
 def _dispatcher() -> FineComponentDispatcher:
@@ -83,11 +87,11 @@ def test_vlm_provider_prints_raw_content_when_json_parsing_fails(
         return FakeResponse()
 
     monkeypatch.setattr(
-        "document_parsing.extractors.image.request.urlopen",
+        "document_parsing.extractors.image.provider.request.urlopen",
         fake_urlopen,
     )
     monkeypatch.setattr(
-        "document_parsing.extractors.image.time.sleep",
+        "document_parsing.extractors.image.provider.time.sleep",
         lambda _: None,
     )
 
@@ -127,11 +131,11 @@ def _install_sequenced_vlm_content(
         return FakeResponse(contents[index])
 
     monkeypatch.setattr(
-        "document_parsing.extractors.image.request.urlopen",
+        "document_parsing.extractors.image.provider.request.urlopen",
         fake_urlopen,
     )
     monkeypatch.setattr(
-        "document_parsing.extractors.image.time.sleep",
+        "document_parsing.extractors.image.provider.time.sleep",
         lambda _: None,
     )
     return calls
@@ -187,11 +191,11 @@ def test_vlm_provider_does_not_retry_http_4xx(
         )
 
     monkeypatch.setattr(
-        "document_parsing.extractors.image.request.urlopen",
+        "document_parsing.extractors.image.provider.request.urlopen",
         fake_urlopen,
     )
     monkeypatch.setattr(
-        "document_parsing.extractors.image.time.sleep",
+        "document_parsing.extractors.image.provider.time.sleep",
         lambda _: None,
     )
 
@@ -230,7 +234,7 @@ def _install_fake_vlm_response(
         return FakeResponse()
 
     monkeypatch.setattr(
-        "document_parsing.extractors.image.request.urlopen",
+        "document_parsing.extractors.image.provider.request.urlopen",
         fake_urlopen,
     )
     return captured
@@ -312,7 +316,7 @@ def test_vlm_provider_reports_http_error_with_schema_hint(
         )
 
     monkeypatch.setattr(
-        "document_parsing.extractors.image.request.urlopen",
+        "document_parsing.extractors.image.provider.request.urlopen",
         fake_urlopen,
     )
 
@@ -627,7 +631,7 @@ def test_image_fine_extractor_validates_and_maps_vlm_boxes(tmp_path: Path) -> No
         ),
         ParsedPage(page_id="page", image_path=str(image_path)),
         [],
-    )
+    ).children
 
     assert children[0].type == "visual_object"
     assert children[0].bbox == (60.0, 30.0, 140.0, 70.0)
@@ -677,7 +681,7 @@ def test_image_fine_extractor_crops_images_below_page_width(
         ),
         ParsedPage(page_id="page", image_path=str(image_path)),
         [],
-    )
+    ).children
 
     assert len(children) == 1
     assert children[0].bbox == (25.0, 135.0, 75.0, 165.0)
@@ -708,7 +712,7 @@ def test_normalized_bbox_rejects_non_qwen_grid(bbox: object) -> None:
 
 
 def test_vlm_response_drops_object_with_wrapped_bbox() -> None:
-    response = VLMResponse.from_dict({
+    response = VLMResponse.model_validate({
         "summary": "Diagrams D and E.",
         "objects": [
             {"label": "diagram D", "bbox": [800, 240, 880, 430], "description": "d"},
@@ -816,7 +820,7 @@ def test_dispatcher_safe_mode_records_vlm_error() -> None:
             component: ParsedComponent,
             page: ParsedPage,
             ocr_blocks: Sequence[OCRBlock],
-        ) -> list[ParsedComponent]:
+        ) -> FineExtraction:
             raise ValueError("VLM response is not valid JSON")
 
     dispatcher = FineComponentDispatcher(FailingImageExtractor())
@@ -859,11 +863,11 @@ def test_vlm_provider_does_not_retry_truncated_output(
             }).encode()
 
     monkeypatch.setattr(
-        "document_parsing.extractors.image.request.urlopen",
+        "document_parsing.extractors.image.provider.request.urlopen",
         lambda *args, **kwargs: FakeResponse(),
     )
     monkeypatch.setattr(
-        "document_parsing.extractors.image.time.sleep",
+        "document_parsing.extractors.image.provider.time.sleep",
         lambda _: None,
     )
 
@@ -884,7 +888,7 @@ def test_dispatcher_safe_mode_records_truncated_vlm_output() -> None:
             component: ParsedComponent,
             page: ParsedPage,
             ocr_blocks: Sequence[OCRBlock],
-        ) -> list[ParsedComponent]:
+        ) -> FineExtraction:
             raise VLMTruncatedError("truncated at max_tokens")
 
     parsed = FineComponentDispatcher(TruncatingImageExtractor()).extract(
