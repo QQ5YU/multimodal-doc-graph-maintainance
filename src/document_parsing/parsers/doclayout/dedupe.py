@@ -3,11 +3,9 @@ from __future__ import annotations
 
 from collections import defaultdict
 from collections.abc import Callable, Sequence
-from typing import Any, TypeVar
+from typing import Any, cast
 
 from ...models import ParsedComponent
-
-T = TypeVar("T")
 
 IOU_THRESHOLD = 0.8
 CONTAIN_THRESHOLD = 0.9
@@ -71,14 +69,14 @@ def dedupe_dicts(
             bool(c.get("children")),
             _confidence(_metadata(c)),
             _metadata(c).get("role") in STRUCTURAL_ROLES,
-            area(_dict_bbox(c)) if _dict_bbox(c) else 0.0,
+            _dict_area(c),
         ),
         structural=lambda c: _metadata(c).get("role") in STRUCTURAL_ROLES,
         has_children=lambda c: bool(c.get("children")),
     )
 
 
-def _dedupe(
+def _dedupe[T](
     items: list[T],
     *,
     bbox: Callable[[T], BBox | None],
@@ -93,7 +91,7 @@ def _dedupe(
     return survivors, removed + contained
 
 
-def _drop_overlaps(
+def _drop_overlaps[T](
     items: list[T],
     bbox: Callable[[T], BBox | None],
     rank: Callable[[T], tuple[object, ...]],
@@ -108,12 +106,15 @@ def _drop_overlaps(
         return index
 
     for i in range(len(items)):
+        first = boxes[i]
+        if first is None:
+            continue
         for j in range(i + 1, len(items)):
+            second = boxes[j]
             if (
-                boxes[i]
-                and boxes[j]
-                and iou(boxes[i], boxes[j]) > IOU_THRESHOLD
-                and _size_ratio(boxes[i], boxes[j]) >= SAME_SIZE_RATIO
+                second is not None
+                and iou(first, second) > IOU_THRESHOLD
+                and _size_ratio(first, second) >= SAME_SIZE_RATIO
             ):
                 parent[find(j)] = find(i)
 
@@ -131,27 +132,29 @@ def _drop_overlaps(
     return [item for index, item in enumerate(items) if index in keep], removed
 
 
-def _drop_contained(
+def _drop_contained[T](
     items: list[T],
     bbox: Callable[[T], BBox | None],
     structural: Callable[[T], bool],
     has_children: Callable[[T], bool],
 ) -> tuple[list[T], list[T]]:
     boxes = [bbox(item) for item in items]
-    order = sorted(
-        range(len(items)),
-        key=lambda index: area(boxes[index]) if boxes[index] else 0.0,
-        reverse=True,
-    )
+
+    def box_area(index: int) -> float:
+        box = boxes[index]
+        return area(box) if box else 0.0
+
+    order = sorted(range(len(items)), key=box_area, reverse=True)
     kept: set[int] = set()
     removed: list[T] = []
     for index in order:
-        if boxes[index] is None:
+        box = boxes[index]
+        if box is None:
             kept.add(index)
         elif any(
-            boxes[other] is not None
-            and coverage(boxes[index], boxes[other]) > CONTAIN_THRESHOLD
-            and _size_ratio(boxes[index], boxes[other]) < SAME_SIZE_RATIO
+            (other_box := boxes[other]) is not None
+            and coverage(box, other_box) > CONTAIN_THRESHOLD
+            and _size_ratio(box, other_box) < SAME_SIZE_RATIO
             and not (structural(items[index]) and not structural(items[other]))
             and not (has_children(items[index]) and not has_children(items[other]))
             for other in kept
@@ -164,7 +167,7 @@ def _drop_contained(
 
 def _metadata(component: dict[str, Any]) -> dict[str, Any]:
     metadata = component.get("metadata")
-    return metadata if isinstance(metadata, dict) else {}
+    return cast(dict[str, Any], metadata) if isinstance(metadata, dict) else {}
 
 
 def _confidence(metadata: dict[str, Any]) -> float:
@@ -174,9 +177,22 @@ def _confidence(metadata: dict[str, Any]) -> float:
 
 def _dict_bbox(component: dict[str, Any]) -> BBox | None:
     value = component.get("bbox")
-    if not isinstance(value, list) or len(value) != 4:
+    if not isinstance(value, list):
+        return None
+    coordinates = cast(list[Any], value)
+    if len(coordinates) != 4:
         return None
     try:
-        return (float(value[0]), float(value[1]), float(value[2]), float(value[3]))
+        return (
+            float(coordinates[0]),
+            float(coordinates[1]),
+            float(coordinates[2]),
+            float(coordinates[3]),
+        )
     except (TypeError, ValueError):
         return None
+
+
+def _dict_area(component: dict[str, Any]) -> float:
+    bbox = _dict_bbox(component)
+    return area(bbox) if bbox else 0.0
