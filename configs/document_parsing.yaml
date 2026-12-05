@@ -1,0 +1,27 @@
+# Paths are relative to the repository root.
+dataset_dir: dataset/MP-DocVQA
+
+parsing:
+  mineru:
+    command: mineru
+    output_dir: artifacts/mineru
+  doclayout:
+    model_path: models/DocLayout-YOLO-DocStructBench/doclayout_yolo_docstructbench_imgsz1024.pt
+    confidence: 0.2
+    device: cpu
+    output_dir: artifacts/doclayout
+  # OpenAI-compatible VLM endpoint used for image fine extraction.
+  image_vlm:
+    endpoint: http://host.docker.internal:11434/v1/chat/completions
+    model: qwen3.5:4b
+    timeout: 300
+    max_image_size: 1024
+    jpeg_quality: 85
+    response_format: json_schema
+    max_retries: 2
+    retry_backoff: 1.0
+    extra_body: {
+      reasoning_effort: none,
+      max_tokens: 4096,
+      temperature: 0
+    }

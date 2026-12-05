@@ -1,0 +1,10 @@
+dataset/
+.venv/
+.venv-macos/
+artifacts/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.DS_Store
+.opencode/
+.agents/
