@@ -1,3 +1,4 @@
+from .manifest import DatasetManifestEntry
 from .parsed import (
     BBox,
     ParsedComponent,
@@ -9,6 +10,7 @@ from .parsed import (
 
 __all__ = [
     "BBox",
+    "DatasetManifestEntry",
     "ParsedComponent",
     "ParsedComponentLevel",
     "ParsedComponentType",

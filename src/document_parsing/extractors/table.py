@@ -4,7 +4,7 @@ from collections.abc import Sequence
 
 from ..models import ParsedComponent, ParsedPage
 from ..parsers.ocr import OCRBlock
-from .base import contained_blocks, union_bbox
+from .base import FineExtraction, contained_blocks, union_bbox
 
 
 class TableFineExtractor:
@@ -13,7 +13,7 @@ class TableFineExtractor:
         component: ParsedComponent,
         page: ParsedPage,
         ocr_blocks: Sequence[OCRBlock],
-    ) -> list[ParsedComponent]:
+    ) -> FineExtraction:
         if not component.component_id:
             raise ValueError("Table component is missing component_id")
         if not component.bbox:
@@ -32,7 +32,7 @@ class TableFineExtractor:
                 rows.append([block])
             else:
                 rows[-1].append(block)
-        return [
+        return FineExtraction(children=[
             ParsedComponent(
                 type="row",
                 component_id=f"{component.component_id}_r{index:02d}",
@@ -45,7 +45,7 @@ class TableFineExtractor:
                 metadata={"extractor": "ocr_geometry", "block_count": len(row)},
             )
             for index, row in enumerate(rows)
-        ]
+        ])
 
 
 def _same_row(row: Sequence[OCRBlock], block: OCRBlock) -> bool:

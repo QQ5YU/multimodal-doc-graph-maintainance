@@ -1,6 +1,7 @@
 """Label -> role classification for DocLayout components.
 
-Pure functions shared by the adapter and the one-off reclassify migration.
+Pure functions shared by the adapter, the fine dispatcher, and the one-off
+reclassify migration.
 """
 from __future__ import annotations
 

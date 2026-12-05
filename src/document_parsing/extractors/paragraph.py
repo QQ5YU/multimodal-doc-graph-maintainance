@@ -5,7 +5,7 @@ import spacy
 
 from ..models import ParsedComponent, ParsedPage
 from ..parsers.ocr import OCRBlock
-from .base import contained_blocks, union_bbox
+from .base import FineExtraction, contained_blocks, union_bbox
 
 _NLP = spacy.blank("en")
 _NLP.add_pipe("sentencizer")
@@ -17,7 +17,7 @@ class ParagraphFineExtractor:
         component: ParsedComponent,
         page: ParsedPage,
         ocr_blocks: Sequence[OCRBlock],
-    ) -> list[ParsedComponent]:
+    ) -> FineExtraction:
         if not component.component_id:
             raise ValueError("Paragraph component is missing component_id")
         if not component.content:
@@ -61,7 +61,7 @@ class ParagraphFineExtractor:
                     metadata={"extractor": extractor_name},
                 )
             )
-        return children
+        return FineExtraction(children=children)
 
 
 def _sentence_spans(text: str) -> tuple[list[tuple[int, int]], str]:

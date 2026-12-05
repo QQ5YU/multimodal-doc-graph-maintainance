@@ -1,10 +1,17 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
+from dataclasses import dataclass
 from typing import Iterable, Protocol
 
 from ..models import BBox, ParsedComponent, ParsedPage
 from ..parsers.ocr import OCRBlock
+
+
+@dataclass(frozen=True)
+class FineExtraction:
+    children: list[ParsedComponent]
+    summary: str | None = None
 
 
 class FineExtractor(Protocol):
@@ -13,7 +20,7 @@ class FineExtractor(Protocol):
         component: ParsedComponent,
         page: ParsedPage,
         ocr_blocks: Sequence[OCRBlock],
-    ) -> Sequence[ParsedComponent]: ...
+    ) -> FineExtraction: ...
 
 
 def contained_blocks(

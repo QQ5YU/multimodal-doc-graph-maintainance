@@ -3,15 +3,15 @@ from __future__ import annotations
 from collections.abc import Sequence
 
 from ..models import ParsedComponent, ParsedPage
+from ..parsers.doclayout.roles import image_role
 from ..parsers.ocr import OCRBlock
 from .base import FineExtractor
-from .image import ImageVLMExtractor
 from .paragraph import ParagraphFineExtractor
 from .table import TableFineExtractor
 
 
 class FineComponentDispatcher:
-    def __init__(self, image_extractor: ImageVLMExtractor) -> None:
+    def __init__(self, image_extractor: FineExtractor) -> None:
         self._extractors: dict[str, FineExtractor] = {
             "paragraph": ParagraphFineExtractor(),
             "table": TableFineExtractor(),
@@ -26,31 +26,26 @@ class FineComponentDispatcher:
         safe: bool = False,
     ) -> ParsedComponent:
         extractor = self._extractors.get(component.type)
+        if extractor is None:
+            raise ValueError(f"Unsupported coarse component type: {component.type!r}")
         metadata = component.metadata
         content = component.content
-        image_summary: str | None = None
-        if extractor is None:
-            children: list[ParsedComponent] = []
-        else:
-            try:
-                if component.type == "image" and hasattr(extractor, "extract_with_summary"):
-                    image_summary, children = extractor.extract_with_summary(
-                        component, page, ocr_blocks
-                    )
-                else:
-                    children = list(extractor.extract(component, page, ocr_blocks))
-            except ValueError as exc:
-                if not safe:
-                    raise
-                children = []
-                if component.type == "image":
-                    metadata = {
-                        **component.metadata,
-                        "vlm_error": f"{type(exc).__name__}: {exc}",
-                    }
-        if component.type == "image" and image_summary:
-            content = image_summary
-        return ParsedComponent(
+        children: list[ParsedComponent] = []
+        try:
+            result = extractor.extract(component, page, ocr_blocks)
+            children = result.children
+            if result.summary:
+                content = result.summary
+        except ValueError as exc:
+            if not safe:
+                raise
+            if component.type == "image":
+                metadata = {
+                    **component.metadata,
+                    "vlm_error": f"{type(exc).__name__}: {exc}",
+                }
+
+        extracted = ParsedComponent(
             type=component.type,
             component_id=component.component_id,
             level=component.level,
@@ -61,3 +56,15 @@ class FineComponentDispatcher:
             children=children,
             metadata=metadata,
         )
+
+        if extracted.type == "image":
+            role, reason = image_role(
+                has_children=bool(extracted.children),
+                bbox=extracted.bbox,
+                page_width=page.width,
+                page_height=page.height,
+            )
+            extracted.metadata["role"] = role
+            if reason is not None:
+                extracted.metadata["discard_reason"] = reason
+        return extracted

@@ -1,61 +1,26 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Mapping
-from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, cast
 
 from PIL import Image
+from pydantic import ValidationError
 
 from ...models import (
+    DatasetManifestEntry,
     ParsedComponent,
-    ParsedComponentType,
     ParsedDocument,
     ParsedPage,
 )
 from ..ocr import OCRBlock, OCRReader, match_text_to_components
-from ...extractors import FineComponentDispatcher
 from .dedupe import dedupe_components
+from .models import DocLayoutObjectInput
 from .roles import (
     DISCARD_LABELS,
     caption_target_role,
-    image_role,
     nearest_target,
-    role_for_label,
 )
-
-
-@dataclass(frozen=True)
-class DocLayoutObjectInput:
-    label: str
-    bbox: tuple[float, float, float, float] | None
-    order: int | None
-    metadata: dict[str, object]
-
-    @classmethod
-    def from_value(cls, value: object) -> DocLayoutObjectInput:
-        if not isinstance(value, dict):
-            raise ValueError("DocLayout object must be a mapping")
-        fields = cast(dict[str, object], value)
-        raw_label = fields.get("label", "paragraph")
-        label = raw_label.lower() if isinstance(raw_label, str) else str(raw_label).lower()
-        bbox = _component_bbox(fields)
-        raw_order = fields.get("order")
-        order = raw_order if isinstance(raw_order, int) and not isinstance(raw_order, bool) else None
-        return cls(label, bbox, order, dict(fields))
-
-    @property
-    def component_type(self) -> ParsedComponentType:
-        return (
-            "table" if self.label == "table"
-            else "image" if self.label in {"figure", "image", "picture"}
-            else "paragraph"
-        )
-
-    @property
-    def role(self) -> str | None:
-        return role_for_label(self.label)
 
 
 class DocLayoutAdapter:
@@ -63,6 +28,7 @@ class DocLayoutAdapter:
         self,
         detections_path: Path,
         images_dir: Path | None = None,
+        ocr_reader: OCRReader | None = None,
     ) -> list[ParsedDocument]:
         value = json.loads(detections_path.read_text(encoding="utf-8"))
         if not isinstance(value, dict):
@@ -76,6 +42,11 @@ class DocLayoutAdapter:
             page_id = Path(image_name).stem
             image_path = images_dir / image_name if images_dir is not None else None
             width, height = _image_size(image_path)
+            ocr_blocks = (
+                ocr_reader.read(page_id, image_path)
+                if ocr_reader is not None and image_path is not None
+                else []
+            )
             components = _components(
                 [
                     cast(dict[str, Any], item)
@@ -84,7 +55,7 @@ class DocLayoutAdapter:
                 ],
                 document_id=page_id,
                 page_id=page_id,
-                ocr_blocks=[],
+                ocr_blocks=ocr_blocks,
             )
             documents.append(ParsedDocument(
                 document_id=page_id,
@@ -117,19 +88,21 @@ class DocLayoutAdapter:
             for line_number, line in enumerate(handle, 1):
                 if not line.strip():
                     continue
-                raw_value: object = json.loads(line)
-                if not isinstance(raw_value, dict):
-                    raise ValueError(f"Manifest entry must be an object: {manifest_path}:{line_number}")
-                value: dict[str, object] = cast(dict[str, object], raw_value)
-                document_id = value.get("doc_id")
-                page_ids = value.get("page_ids")
-                if not isinstance(document_id, str) or not isinstance(page_ids, list):
-                    raise ValueError(f"Invalid document manifest entry: {manifest_path}:{line_number}")
-                page_ids = cast(list[object], page_ids)
+                try:
+                    raw_value: object = json.loads(line)
+                except json.JSONDecodeError as exc:
+                    raise ValueError(
+                        f"Invalid JSON in dataset manifest {manifest_path}:{line_number}: {exc}"
+                    ) from exc
+                try:
+                    entry = DatasetManifestEntry.model_validate(raw_value)
+                except ValidationError as exc:
+                    raise ValueError(
+                        f"Invalid document manifest entry: {manifest_path}:{line_number}: {exc}"
+                    ) from exc
+                document_id = entry.doc_id
                 pages: list[ParsedPage] = []
-                for page_id in page_ids:
-                    if not isinstance(page_id, str):
-                        raise ValueError(f"Invalid page_id: {manifest_path}:{line_number}")
+                for page_id in entry.page_ids:
                     image_path = images_dir / f"{page_id}.jpg"
                     if not image_path.is_file():
                         raise FileNotFoundError(f"Page image not found: {image_path}")
@@ -168,22 +141,15 @@ class DocLayoutAdapter:
 
     def parse_dataset_entry(
         self,
-        value: dict[str, object],
+        value: DatasetManifestEntry,
         images_dir: Path,
         detections: dict[str, list[dict[str, Any]]],
         manifest_path: Path,
         ocr_reader: OCRReader | None = None,
-        fine_dispatcher: FineComponentDispatcher | None = None,
     ) -> ParsedDocument:
-        document_id = value.get("doc_id")
-        page_ids = value.get("page_ids")
-        if not isinstance(document_id, str) or not isinstance(page_ids, list):
-            raise ValueError(f"Invalid document manifest entry: {manifest_path}")
-        page_ids = cast(list[object], page_ids)
+        document_id = value.doc_id
         pages: list[ParsedPage] = []
-        for page_id in page_ids:
-            if not isinstance(page_id, str):
-                raise ValueError(f"Invalid page_id: {manifest_path}")
+        for page_id in value.page_ids:
             image_path = images_dir / f"{page_id}.jpg"
             if not image_path.is_file():
                 raise FileNotFoundError(f"Page image not found: {image_path}")
@@ -193,7 +159,7 @@ class DocLayoutAdapter:
                 else []
             )
             width, height = _image_size(image_path)
-            page = ParsedPage(
+            pages.append(ParsedPage(
                 page_id=page_id,
                 image_path=str(image_path),
                 width=width,
@@ -204,22 +170,7 @@ class DocLayoutAdapter:
                     page_id=page_id,
                     ocr_blocks=ocr_blocks,
                 ),
-            )
-            if fine_dispatcher is not None:
-                page = replace(
-                    page,
-                    components=[
-                        _with_image_role(
-                            fine_dispatcher.extract(
-                                component, page, ocr_blocks, safe=True
-                            ),
-                            width,
-                            height,
-                        )
-                        for component in page.components
-                    ],
-                )
-            pages.append(page)
+            ))
         return ParsedDocument(
             document_id=document_id,
             pages=pages,
@@ -260,7 +211,10 @@ def _components(
 ) -> list[ParsedComponent]:
     components: list[ParsedComponent] = []
     for index, item in enumerate(items):
-        parsed_item = DocLayoutObjectInput.from_value(item)
+        try:
+            parsed_item = DocLayoutObjectInput.model_validate(item)
+        except ValidationError as exc:
+            raise ValueError(f"Invalid DocLayout object: {exc}") from exc
         if parsed_item.label in DISCARD_LABELS:
             continue
         matched_blocks = (
@@ -316,25 +270,6 @@ def _attach_captions(components: list[ParsedComponent]) -> list[ParsedComponent]
     return kept
 
 
-def _with_image_role(
-    component: ParsedComponent,
-    page_width: int | None,
-    page_height: int | None,
-) -> ParsedComponent:
-    if component.type != "image":
-        return component
-    role, reason = image_role(
-        has_children=bool(component.children),
-        bbox=component.bbox,
-        page_width=page_width,
-        page_height=page_height,
-    )
-    component.metadata["role"] = role
-    if reason is not None:
-        component.metadata["discard_reason"] = reason
-    return component
-
-
 def _image_size(path: Path | None) -> tuple[int | None, int | None]:
     if path is None or not path.is_file():
         return None, None
@@ -344,27 +279,6 @@ def _image_size(path: Path | None) -> tuple[int | None, int | None]:
     except OSError:
         return None, None
     return int(width), int(height)
-
-
-def _component_bbox(value: Mapping[str, object]) -> tuple[float, float, float, float] | None:
-    bbox_value = value.get("bbox")
-    if not isinstance(bbox_value, list):
-        return None
-    bbox = cast(list[object], bbox_value)
-    if len(bbox) != 4:
-        return None
-    if any(
-        isinstance(item, bool) or not isinstance(item, (int, float, str))
-        for item in bbox
-    ):
-        raise ValueError("DocLayout bbox must contain four numbers")
-    values = tuple(
-        float(item) for item in bbox
-        if isinstance(item, (int, float, str)) and not isinstance(item, bool)
-    )
-    if len(values) != 4:
-        return None
-    return values
 
 
 def _average_confidence(blocks: list[OCRBlock]) -> float | None:
