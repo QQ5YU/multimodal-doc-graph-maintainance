@@ -2,9 +2,12 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-from typing import Any, cast
+from typing import cast
 
-from ...models import BBox, ParsedComponent, ParsedDocument, ParsedPage
+from pydantic import ValidationError
+
+from ...models import ParsedComponent, ParsedDocument, ParsedPage
+from .models import MineruBlock, MineruItem, MineruPages
 
 
 class MineruAdapter:
@@ -13,31 +16,35 @@ class MineruAdapter:
         content_list_path: Path,
         document_id: str | None = None,
     ) -> list[ParsedDocument]:
-        value = json.loads(content_list_path.read_text(encoding="utf-8"))
-        items = value if isinstance(value, list) else self._content_list_items(value)
+        try:
+            value = json.loads(content_list_path.read_text(encoding="utf-8"))
+        except json.JSONDecodeError as exc:
+            raise ValueError(
+                f"Invalid JSON in MinerU content list {content_list_path}: {exc.msg}"
+            ) from exc
+
+        try:
+            items = self._items(value)
+        except ValidationError as exc:
+            raise ValueError(
+                f"Invalid MinerU content list {content_list_path}: {exc}"
+            ) from exc
+
+        resolved_document_id = document_id or content_list_path.parent.name
         pages_by_index: dict[int, list[ParsedComponent]] = {}
         for item in items:
-            if not isinstance(item, dict):
-                continue
-            item_data = cast(dict[str, Any], item)
-            page_index = item_data.get("page_idx")
-            if not isinstance(page_index, int) or isinstance(page_index, bool):
-                raise ValueError(
-                    "MinerU content list item is missing an integer page_idx: "
-                    f"{content_list_path}"
-                )
-            pages_by_index.setdefault(page_index, []).append(
+            components = pages_by_index.setdefault(item.page_idx, [])
+            components.append(
                 _component(
-                    item_data,
+                    item,
                     content_list_path,
-                    page_index=page_index,
-                    order=len(pages_by_index[page_index]),
-                    document_id=document_id or content_list_path.parent.name,
+                    page_index=item.page_idx,
+                    order=len(components),
+                    document_id=resolved_document_id,
                 )
             )
         if not pages_by_index:
             raise ValueError(f"MinerU content list is empty: {content_list_path}")
-        resolved_document_id = document_id or content_list_path.parent.name
         pages = [
             ParsedPage(
                 page_id=f"page_{page_index}",
@@ -52,45 +59,48 @@ class MineruAdapter:
         )]
 
     @staticmethod
-    def _content_list_items(value: dict[str, Any]) -> list[dict[str, Any]]:
-        items: list[dict[str, Any]] = []
-        for page in value.get("pages") or []:
-            page_index = page.get("page_idx")
-            for block in page.get("blocks") or []:
-                if not isinstance(block, dict):
+    def _items(value: object) -> list[MineruItem]:
+        if isinstance(value, list):
+            items: list[MineruItem] = []
+            for raw in cast(list[object], value):
+                if not isinstance(raw, dict):
                     continue
-                item: dict[str, Any] = {
-                    "type": block.get("type"),
-                    "bbox": block.get("bbox"),
-                    "page_idx": page_index,
+                items.append(MineruItem.model_validate(raw))
+            return items
+
+        items = []
+        for page in MineruPages.model_validate(value).pages:
+            for block in page.blocks:
+                data: dict[str, object] = {
+                    "type": block.type,
+                    "bbox": block.bbox,
+                    "page_idx": page.page_idx,
                 }
                 text = _block_text(block)
                 if text is not None:
-                    item["text"] = text
-                items.append(item)
+                    data["text"] = text
+                items.append(MineruItem.model_validate(data))
         return items
 
 
 def _component(
-    value: dict[str, Any],
+    item: MineruItem,
     content_list_path: Path,
     page_index: int,
     order: int,
     document_id: str,
 ) -> ParsedComponent:
-    component_type = value.get("type")
+    component_type = item.type
     normalized_type = (
         "table" if component_type == "table"
         else "image" if component_type in {"image", "figure"}
         else "paragraph"
     )
-    bbox = _bbox(value.get("bbox"))
+    bbox = item.bbox
     if bbox is None:
         raise ValueError(
             f"MinerU {normalized_type} block on page {page_index} is missing bbox"
         )
-    content = _content(value, normalized_type)
-    source_path = _source_path(value.get("img_path"), content_list_path)
     page_id = f"page_{page_index}"
     return ParsedComponent(
         type=normalized_type,
@@ -98,46 +108,33 @@ def _component(
         level="coarse",
         bbox=bbox,
         order=order,
-        content=content,
-        source_path=source_path,
-        metadata=dict(value),
+        content=_content(item, normalized_type),
+        source_path=_source_path(item.img_path, content_list_path),
+        metadata=item.metadata(),
     )
 
 
-def _content(value: dict[str, Any], component_type: str) -> str | None:
-    if component_type == "table":
-        table_body = value.get("table_body")
-        if isinstance(table_body, str) and table_body.strip():
-            return table_body
-    raw_text = value.get("text")
-    return raw_text if isinstance(raw_text, str) and raw_text.strip() else None
+def _content(item: MineruItem, component_type: str) -> str | None:
+    if component_type == "table" and item.table_body and item.table_body.strip():
+        return item.table_body
+    return item.text if item.text and item.text.strip() else None
 
 
-def _block_text(block: dict[str, Any]) -> str | None:
-    text = ""
-    for sub in block.get("content") or []:
-        if isinstance(sub, dict) and isinstance(sub.get("content"), str) and sub["content"].strip():
-            text = sub["content"]
-            break
-    return text or None
-
-
-def _bbox(value: object) -> BBox | None:
-    if not isinstance(value, (list, tuple)):
+def _block_text(block: MineruBlock) -> str | None:
+    content = block.content
+    if not isinstance(content, list):
         return None
-    values = list(cast(list[object] | tuple[object, ...], value))
-    if len(values) != 4:
-        return None
-    numbers: list[float] = []
-    for item in values:
-        if isinstance(item, bool) or not isinstance(item, (int, float)):
-            return None
-        numbers.append(float(item))
-    return (numbers[0], numbers[1], numbers[2], numbers[3])
+    for sub in content:
+        if not isinstance(sub, dict):
+            continue
+        text = cast(dict[str, object], sub).get("content")
+        if isinstance(text, str) and text.strip():
+            return text
+    return None
 
 
-def _source_path(value: object, content_list_path: Path) -> str | None:
-    if not isinstance(value, str) or not value:
+def _source_path(value: str | None, content_list_path: Path) -> str | None:
+    if not value:
         return None
     path = Path(value)
     if not path.is_absolute():

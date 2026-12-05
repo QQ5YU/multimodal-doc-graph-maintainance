@@ -1,84 +1,13 @@
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass
 from pathlib import Path
 from typing import cast
 
 from PIL import Image
+from pydantic import ValidationError
 
-from ...models import BBox
-
-
-@dataclass(frozen=True)
-class OCRBlock:
-    text: str
-    bbox: BBox
-    confidence: float | None = None
-
-
-@dataclass(frozen=True)
-class OCRBoundingBoxInput:
-    left: float
-    top: float
-    width: float
-    height: float
-
-    @classmethod
-    def from_value(cls, value: object) -> OCRBoundingBoxInput | None:
-        if not isinstance(value, dict):
-            return None
-        box = cast(dict[str, object], value)
-        coordinates = (
-            box.get("Left"), box.get("Top"),
-            box.get("Width"), box.get("Height"),
-        )
-        if any(
-            isinstance(item, bool) or not isinstance(item, (int, float))
-            for item in coordinates
-        ):
-            return None
-        left, top, width, height = (
-            float(item) for item in coordinates if isinstance(item, (int, float))
-        )
-        return cls(left, top, width, height)
-
-    def to_pixels(self, image_width: int, image_height: int) -> BBox:
-        return (
-            self.left * image_width,
-            self.top * image_height,
-            (self.left + self.width) * image_width,
-            (self.top + self.height) * image_height,
-        )
-
-
-@dataclass(frozen=True)
-class OCRLineInput:
-    text: str
-    bbox: OCRBoundingBoxInput
-    confidence: float | None
-
-    @classmethod
-    def from_value(cls, value: object) -> OCRLineInput | None:
-        if not isinstance(value, dict):
-            return None
-        line = cast(dict[str, object], value)
-        text = line.get("Text")
-        geometry = line.get("Geometry")
-        if not isinstance(text, str) or not text.strip() or not isinstance(geometry, dict):
-            return None
-        box = cast(dict[str, object], geometry).get("BoundingBox")
-        bbox = OCRBoundingBoxInput.from_value(box)
-        if bbox is None:
-            return None
-        confidence_value = line.get("Confidence")
-        confidence = (
-            float(confidence_value)
-            if isinstance(confidence_value, (int, float))
-            and not isinstance(confidence_value, bool)
-            else None
-        )
-        return cls(text.strip(), bbox, confidence)
+from .models import OCRBlock, OCRLineInput
 
 
 class OCRReader:
@@ -111,12 +40,13 @@ class OCRReader:
         width, height = _image_size(image_path)
         blocks: list[OCRBlock] = []
         for raw_line in lines:
-            line = OCRLineInput.from_value(raw_line)
-            if line is None:
+            try:
+                line = OCRLineInput.model_validate(raw_line)
+            except ValidationError:
                 continue
             blocks.append(OCRBlock(
                 text=line.text,
-                bbox=line.bbox.to_pixels(width, height),
+                bbox=line.geometry.bounding_box.to_pixels(width, height),
                 confidence=line.confidence,
             ))
         return blocks
