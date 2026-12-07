@@ -7,6 +7,7 @@ from typing import cast
 from pydantic import ValidationError
 
 from ...models import ParsedComponent, ParsedDocument, ParsedPage
+from ...support.files import load_json
 from .models import MineruBlock, MineruItem, MineruPages
 
 
@@ -17,14 +18,14 @@ class MineruAdapter:
         document_id: str | None = None,
     ) -> list[ParsedDocument]:
         try:
-            value = json.loads(content_list_path.read_text(encoding="utf-8"))
+            value = load_json(content_list_path)
         except json.JSONDecodeError as exc:
             raise ValueError(
                 f"Invalid JSON in MinerU content list {content_list_path}: {exc.msg}"
             ) from exc
 
         try:
-            items = self._items(value)
+            items = self._items(value, content_list_path)
         except ValidationError as exc:
             raise ValueError(
                 f"Invalid MinerU content list {content_list_path}: {exc}"
@@ -59,12 +60,15 @@ class MineruAdapter:
         )]
 
     @staticmethod
-    def _items(value: object) -> list[MineruItem]:
+    def _items(value: object, content_list_path: Path) -> list[MineruItem]:
         if isinstance(value, list):
             items: list[MineruItem] = []
-            for raw in cast(list[object], value):
+            for index, raw in enumerate(cast(list[object], value)):
                 if not isinstance(raw, dict):
-                    continue
+                    raise ValueError(
+                        f"MinerU content list item {index} in {content_list_path} "
+                        "must be an object"
+                    )
                 items.append(MineruItem.model_validate(raw))
             return items
 

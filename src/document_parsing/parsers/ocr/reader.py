@@ -4,9 +4,9 @@ import json
 from pathlib import Path
 from typing import cast
 
-from PIL import Image
 from pydantic import ValidationError
 
+from ...support.geometry import image_size
 from .models import OCRBlock, OCRLineInput
 
 
@@ -37,23 +37,20 @@ class OCRReader:
         if not isinstance(lines, list):
             raise ValueError(f"OCR document has no LINE list: {ocr_path}")
         lines = cast(list[object], lines)
-        width, height = _image_size(image_path)
+        width, height = image_size(image_path)
         blocks: list[OCRBlock] = []
-        for raw_line in lines:
+        for index, raw_line in enumerate(lines):
             try:
                 line = OCRLineInput.model_validate(raw_line)
-            except ValidationError:
-                continue
+            except ValidationError as exc:
+                raise ValueError(
+                    f"Invalid OCR line {index} in {ocr_path}: {exc}"
+                ) from exc
             blocks.append(OCRBlock(
                 text=line.text,
                 bbox=line.geometry.bounding_box.to_pixels(width, height),
                 confidence=line.confidence,
             ))
         return blocks
-
-
-def _image_size(image_path: Path) -> tuple[int, int]:
-    with Image.open(image_path) as image:
-        return image.width, image.height
 
 
