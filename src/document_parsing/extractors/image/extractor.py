@@ -1,15 +1,14 @@
 from __future__ import annotations
 
-import os
 from collections.abc import Sequence
 from pathlib import Path
 
-from ...config import ImageVLMConfig
+from ...errors import ExtractionError
 from ...models import BBox, ParsedComponent, ParsedPage
 from ...parsers.ocr import OCRBlock
-from ..base import FineExtraction
+from ..models import FineExtraction
 from .models import VLMResponse
-from .provider import OpenAICompatibleVLMProvider, VLMProvider
+from .base import VLMProvider
 
 
 class ImageFineExtractor:
@@ -32,9 +31,9 @@ class ImageFineExtractor:
         ocr_blocks: Sequence[OCRBlock],
     ) -> FineExtraction:
         if not component.component_id:
-            raise ValueError("Image component is missing component_id")
+            raise ExtractionError("Image component is missing component_id")
         if not component.bbox:
-            raise ValueError("Image component is missing bbox")
+            raise ExtractionError("Image component is missing bbox")
         from PIL import Image
 
         if component.source_path:
@@ -61,7 +60,7 @@ class ImageFineExtractor:
             with Image.open(image_path) as image:
                 clipped = _clip_box(component.bbox, image.width, image.height)
                 if clipped is None:
-                    raise ValueError(
+                    raise ExtractionError(
                         "Image component bbox does not intersect the page image"
                     )
                 pixel_crop_box = clipped
@@ -72,12 +71,21 @@ class ImageFineExtractor:
                     self.max_image_size,
                     self.jpeg_quality,
                 )
-        response = self.provider.describe(image_bytes, self.prompt)
-        parsed_response = VLMResponse.model_validate(response)
+        parsed_response = self.provider.describe(image_bytes, self.prompt)
         return FineExtraction(
             children=_parse_objects(parsed_response, component, page_bounds),
             summary=parsed_response.summary,
         )
+
+
+class UnconfiguredImageExtractor:
+    def extract(
+        self,
+        component: ParsedComponent,
+        page: ParsedPage,
+        ocr_blocks: Sequence[OCRBlock],
+    ) -> FineExtraction:
+        raise ExtractionError("parsing.image_vlm.model must be configured")
 
 
 def _encode_crop(
@@ -105,34 +113,11 @@ def _encode_crop(
     )
     return buffer.getvalue()
 
-def provider_from_config(config: ImageVLMConfig) -> ImageFineExtractor:
-    endpoint = config.endpoint
-    model = config.model
-    if model is None:
-        raise ValueError("parsing.image_vlm.model must be configured")
-    api_key_env = config.api_key_env
-    api_key = os.environ.get(api_key_env) if api_key_env else None
-    return ImageFineExtractor(
-        OpenAICompatibleVLMProvider(
-            endpoint=endpoint,
-            model=model,
-            api_key=api_key,
-            timeout=config.timeout,
-            extra_body=config.extra_body,
-            response_format=config.response_format,
-            max_retries=config.max_retries,
-            retry_backoff=config.retry_backoff,
-        ),
-        prompt=config.prompt,
-        max_image_size=config.max_image_size,
-        jpeg_quality=config.jpeg_quality,
-    )
-
 
 def _parse_objects(
     parsed_response: VLMResponse,
     component: ParsedComponent,
-    crop_box: tuple[float, float, float, float],
+    crop_box: BBox,
 ) -> list[ParsedComponent]:
     children: list[ParsedComponent] = []
 
@@ -175,8 +160,8 @@ def _clip_box(
 
 
 def _crop_bbox_to_page(
-    bbox: tuple[float, float, float, float],
-    crop_box: tuple[float, float, float, float],
+    bbox: BBox,
+    crop_box: BBox,
 ) -> BBox:
     left, top, right, bottom = crop_box
     return (

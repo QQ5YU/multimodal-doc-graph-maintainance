@@ -1,17 +1,43 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
-import spacy
+from typing import Protocol
 
+from ..errors import ExtractionError
 from ..models import ParsedComponent, ParsedPage
 from ..parsers.ocr import OCRBlock
-from .base import FineExtraction, contained_blocks, union_bbox
+from ..support.geometry import contained_blocks
+from .helpers import union_bbox
+from .models import FineExtraction
 
-_NLP = spacy.blank("en")
-_NLP.add_pipe("sentencizer")
+
+class SentenceSplitter(Protocol):
+    name: str
+
+    def split(self, text: str) -> list[tuple[int, int]]: ...
+
+
+class SpacySentenceSplitter:
+    name = "spacy_sentencizer"
+
+    def __init__(self, lang: str = "en") -> None:
+        # Deferred so importing this module (or injecting a fake splitter in
+        # tests) does not require spaCy or build an NLP model.
+        import spacy
+
+        self.lang = lang
+        self._nlp = spacy.blank(lang)
+        self._nlp.add_pipe("sentencizer")
+
+    def split(self, text: str) -> list[tuple[int, int]]:
+        doc = self._nlp(text)
+        return [(sentence.start_char, sentence.end_char) for sentence in doc.sents]
 
 
 class ParagraphFineExtractor:
+    def __init__(self, sentence_splitter: SentenceSplitter) -> None:
+        self.sentence_splitter = sentence_splitter
+
     def extract(
         self,
         component: ParsedComponent,
@@ -19,20 +45,17 @@ class ParagraphFineExtractor:
         ocr_blocks: Sequence[OCRBlock],
     ) -> FineExtraction:
         if not component.component_id:
-            raise ValueError("Paragraph component is missing component_id")
+            raise ExtractionError("Paragraph component is missing component_id")
         if not component.content:
-            raise ValueError("Paragraph component is missing content")
+            raise ExtractionError("Paragraph component is missing content")
         if not component.bbox:
-            raise ValueError("Paragraph component is missing bbox")
-        matched = sorted(
-            contained_blocks(component.bbox, ocr_blocks),
-            key=lambda block: (block.bbox[1], block.bbox[0]),
-        )
+            raise ExtractionError("Paragraph component is missing bbox")
+        matched = contained_blocks(component.bbox, ocr_blocks)
         if not matched:
-            raise ValueError(
+            raise ExtractionError(
                 f"No OCR blocks found inside paragraph {component.component_id}"
             )
-        sentence_spans, extractor_name = _sentence_spans(component.content)
+        sentence_spans = self.sentence_splitter.split(component.content)
         children: list[ParsedComponent] = []
         for index, (start, end) in enumerate(sentence_spans):
             content = component.content[start:end].strip()
@@ -40,13 +63,13 @@ class ParagraphFineExtractor:
                 continue
             sentence_blocks = _blocks_for_span(matched, start, end, component.content)
             if not sentence_blocks:
-                raise ValueError(
+                raise ExtractionError(
                     "No OCR blocks found for sentence "
                     f"{component.component_id}_s{index:02d}"
                 )
             sentence_bbox = union_bbox(block.bbox for block in sentence_blocks)
             if sentence_bbox is None:
-                raise ValueError(
+                raise ExtractionError(
                     "No OCR bbox found for sentence "
                     f"{component.component_id}_s{index:02d}"
                 )
@@ -58,18 +81,10 @@ class ParagraphFineExtractor:
                     bbox=sentence_bbox,
                     order=index,
                     content=content,
-                    metadata={"extractor": extractor_name},
+                    metadata={"extractor": self.sentence_splitter.name},
                 )
             )
         return FineExtraction(children=children)
-
-
-def _sentence_spans(text: str) -> tuple[list[tuple[int, int]], str]:
-    doc = _NLP(text)
-    return (
-        [(sentence.start_char, sentence.end_char) for sentence in doc.sents],
-        "spacy_sentencizer",
-    )
 
 
 def _blocks_for_span(

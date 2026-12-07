@@ -1,10 +1,7 @@
-from .extractor import ImageFineExtractor, provider_from_config
+from .base import VLMProvider
+from .extractor import ImageFineExtractor, UnconfiguredImageExtractor
 from .models import VLM_RESPONSE_SCHEMA, VLMObject, VLMResponse
-from .provider import (
-    OpenAICompatibleVLMProvider,
-    VLMProvider,
-    VLMTruncatedError,
-)
+from .provider import OpenAICompatibleVLMProvider, VLMTruncatedError
 
 __all__ = [
     "ImageFineExtractor",
@@ -13,6 +10,6 @@ __all__ = [
     "VLMProvider",
     "VLM_RESPONSE_SCHEMA",
     "VLMResponse",
+    "UnconfiguredImageExtractor",
     "VLMTruncatedError",
-    "provider_from_config",
 ]
