@@ -7,6 +7,25 @@ name = "multimodal-doc-graph"
 version = "0.1.0"
 description = "Multimodal document graph maintenance"
 requires-python = ">=3.12"
+dependencies = [
+    "pydantic>=2.0",
+    "PyYAML>=6.0",
+    "Pillow>=10.0",
+    "spacy>=3.7,<4",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8.0"]
+mineru = ["mineru>=4.0,<5"]
+doclayout = ["doclayout-yolo>=0.0.3"]
+full = ["pytest>=8.0", "mineru>=4.0,<5", "doclayout-yolo>=0.0.3"]
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.ruff]
+target-version = "py312"
+indent-width = 4
+
+[tool.ruff.lint]
+select=["E", "W", "F", "B"]
