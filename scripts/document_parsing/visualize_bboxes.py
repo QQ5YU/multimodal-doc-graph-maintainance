@@ -2,18 +2,22 @@ from __future__ import annotations
 
 import argparse
 import json
+import logging
 from pathlib import Path
-from typing import Any
 
 from PIL import Image, ImageDraw, ImageFont
 
+from document_parsing.models import ParsedDocument, ParsedPage
+
+logger = logging.getLogger(__name__)
+
 TYPE_COLORS: dict[str, str] = {
-    "paragraph": "#1f77b4",      # blue
-    "table": "#2ca02c",          # green
-    "image": "#d62728",          # red
-    "sentence": "#17becf",       # cyan
-    "row": "#98df8a",            # light green
-    "visual_object": "#e377c2",  # magenta
+    "paragraph": "#1f77b4",
+    "table": "#2ca02c",
+    "image": "#d62728",
+    "sentence": "#17becf",
+    "row": "#98df8a",
+    "visual_object": "#e377c2",
 }
 
 DEFAULT_COLOR = "#ff7f0e"
@@ -21,13 +25,13 @@ DEFAULT_COLOR = "#ff7f0e"
 
 def _draw_box_with_label(
     draw: ImageDraw.ImageDraw,
-    bbox: list[float] | tuple[float, float, float, float],
+    bbox: tuple[float, float, float, float],
     color: str,
     label: str,
     width: int,
     font: ImageFont.ImageFont | ImageFont.FreeTypeFont,
 ) -> None:
-    x1, y1, x2, y2 = [float(v) for v in bbox]
+    x1, y1, x2, y2 = bbox
     draw.rectangle([x1, y1, x2, y2], outline=color, width=width)
 
     text_bbox = draw.textbbox((x1, y1), label, font=font)
@@ -41,20 +45,19 @@ def _draw_box_with_label(
 
 
 def render_page(
-    page: dict[str, Any],
+    page: ParsedPage,
     output_path: Path,
     repo_root: Path,
     show_fine: bool = True,
 ) -> bool:
-    image_path_str = page.get("image_path")
-    if not image_path_str:
+    if not page.image_path:
         return False
 
-    image_path = Path(image_path_str)
+    image_path = Path(page.image_path)
     if not image_path.is_absolute():
         image_path = repo_root / image_path
     if not image_path.exists():
-        print(f"[skip] image not found: {image_path}")
+        logger.warning("[skip] image not found: %s", image_path)
         return False
 
     with Image.open(image_path) as img:
@@ -63,29 +66,25 @@ def render_page(
     draw = ImageDraw.Draw(canvas)
     font = ImageFont.load_default()
 
-    for comp in page.get("components", []):
-        comp_type = comp.get("type", "unknown")
-        comp_bbox = comp.get("bbox")
-        if comp_bbox and len(comp_bbox) == 4:
-            color = TYPE_COLORS.get(comp_type, DEFAULT_COLOR)
-            comp_id = comp.get("component_id") or ""
-            short_id = comp_id.split("_")[-1] if comp_id else ""
-            label = f"{comp_type} ({short_id})" if short_id else comp_type
-            _draw_box_with_label(draw, comp_bbox, color, label, width=4, font=font)
+    for comp in page.components:
+        if comp.bbox:
+            color = TYPE_COLORS.get(comp.type, DEFAULT_COLOR)
+            short_id = comp.component_id.split("_")[-1] if comp.component_id else ""
+            label = f"{comp.type} ({short_id})" if short_id else comp.type
+            _draw_box_with_label(draw, comp.bbox, color, label, width=4, font=font)
 
         if not show_fine:
             continue
 
-        for child in comp.get("children", []):
-            child_type = child.get("type", "unknown")
-            child_bbox = child.get("bbox")
-            if child_bbox and len(child_bbox) == 4:
-                child_color = TYPE_COLORS.get(child_type, DEFAULT_COLOR)
-                child_id = child.get("component_id") or ""
-                short_cid = child_id.split("_")[-1] if child_id else ""
-                child_label = f"{child_type} ({short_cid})" if short_cid else child_type
+        for child in comp.children:
+            if child.bbox:
+                child_color = TYPE_COLORS.get(child.type, DEFAULT_COLOR)
+                short_cid = (
+                    child.component_id.split("_")[-1] if child.component_id else ""
+                )
+                child_label = f"{child.type} ({short_cid})" if short_cid else child.type
                 _draw_box_with_label(
-                    draw, child_bbox, child_color, child_label, width=2, font=font
+                    draw, child.bbox, child_color, child_label, width=2, font=font
                 )
 
     output_path.parent.mkdir(parents=True, exist_ok=True)
@@ -94,6 +93,9 @@ def render_page(
 
 
 def main() -> None:
+    logging.basicConfig(
+        level=logging.INFO, format="%(levelname)s %(name)s: %(message)s"
+    )
     parser = argparse.ArgumentParser(
         description="Draw coarse and fine component bboxes back onto page images."
     )
@@ -134,19 +136,24 @@ def main() -> None:
 
     rendered = 0
     for json_file in json_files:
-        data = json.loads(json_file.read_text(encoding="utf-8"))
-        for page in data.get("pages", []):
+        document = ParsedDocument.from_dict(
+            json.loads(json_file.read_text(encoding="utf-8"))
+        )
+        for page in document.pages:
             if args.limit is not None and rendered >= args.limit:
-                print(f"[done] rendered {rendered} pages to {args.output_dir}")
+                logger.info("[done] rendered %s pages to %s", rendered, args.output_dir)
                 return
-            page_id = page.get("page_id") or json_file.stem
+            page_id = page.page_id
+            if page_id in (".", "..") or "/" in page_id or "\\" in page_id:
+                logger.warning("[skip] unsafe page_id: %s", page_id)
+                continue
             out_file = args.output_dir / f"{page_id}.png"
             if render_page(
                 page, out_file, repo_root=args.repo_root, show_fine=not args.coarse_only
             ):
                 rendered += 1
 
-    print(f"[done] rendered {rendered} pages to {args.output_dir}")
+    logger.info("[done] rendered %s pages to %s", rendered, args.output_dir)
 
 
 if __name__ == "__main__":

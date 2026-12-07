@@ -1,13 +1,9 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Any, Literal
+from typing import Any, cast
 
-BBox = tuple[float, float, float, float]
-ParsedComponentType = Literal[
-    "paragraph", "table", "image", "sentence", "row", "visual_object"
-]
-ParsedComponentLevel = Literal["coarse", "fine"]
+from ._types import BBox, ParsedComponentLevel, ParsedComponentType
 
 
 @dataclass(frozen=True)
@@ -45,6 +41,21 @@ class ParsedComponent:
             value["children"] = [child.to_dict() for child in self.children]
         return value
 
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> "ParsedComponent":
+        bbox = data.get("bbox")
+        return cls(
+            type=data["type"],
+            component_id=data.get("component_id"),
+            level=data.get("level", "coarse"),
+            bbox=cast(BBox, tuple(bbox)) if bbox is not None else None,
+            order=data.get("order"),
+            content=data.get("content"),
+            source_path=data.get("source_path"),
+            children=[cls.from_dict(c) for c in data.get("children") or []],
+            metadata=data.get("metadata") or {},
+        )
+
 
 @dataclass(frozen=True)
 class ParsedPage:
@@ -69,6 +80,19 @@ class ParsedPage:
             "metadata": self.metadata,
         }
 
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> "ParsedPage":
+        return cls(
+            page_id=data["page_id"],
+            image_path=data.get("image_path"),
+            width=data.get("width"),
+            height=data.get("height"),
+            components=[
+                ParsedComponent.from_dict(c) for c in data.get("components") or []
+            ],
+            metadata=data.get("metadata") or {},
+        )
+
 
 @dataclass(frozen=True)
 class ParsedDocument:
@@ -86,3 +110,11 @@ class ParsedDocument:
             "pages": [page.to_dict() for page in self.pages],
             "metadata": self.metadata,
         }
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> "ParsedDocument":
+        return cls(
+            document_id=data["document_id"],
+            pages=[ParsedPage.from_dict(p) for p in data.get("pages") or []],
+            metadata=data.get("metadata") or {},
+        )
