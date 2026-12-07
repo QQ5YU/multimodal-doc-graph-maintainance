@@ -3,6 +3,6 @@
   "extraPaths": ["src"],
   "pythonVersion": "3.12",
   "venvPath": ".",
-  "venv": ".venv-macos",
+  "venv": ".venv",
   "typeCheckingMode": "strict"
 }

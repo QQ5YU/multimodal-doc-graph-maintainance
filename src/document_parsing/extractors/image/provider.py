@@ -153,7 +153,9 @@ class OpenAICompatibleVLMProvider:
                     "try parsing.image_vlm.response_format: json_object"
                 )
             error_type = (
-                _FatalVLMError if (exc.code != 429 and exc.code < 500) else ProviderError
+                _FatalVLMError
+                if (exc.code != 429 and exc.code < 500)
+                else ProviderError
             )
             raise error_type(
                 f"VLM request failed: {self.endpoint} (HTTP {exc.code}){hint}"

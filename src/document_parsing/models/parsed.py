@@ -1,9 +1,42 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Any, cast
+from typing import Any
+
+from pydantic import BaseModel, Field
 
 from ._types import BBox, ParsedComponentLevel, ParsedComponentType
+
+
+class _ComponentData(BaseModel):
+    type: ParsedComponentType
+    component_id: str | None = None
+    level: ParsedComponentLevel = "coarse"
+    bbox: BBox | None = None
+    order: int | None = None
+    content: str | None = None
+    source_path: str | None = None
+    children: list["_ComponentData"] = Field(
+        default_factory=lambda: list[_ComponentData]()
+    )
+    metadata: dict[str, Any] = Field(default_factory=dict)
+
+
+class _PageData(BaseModel):
+    page_id: str
+    image_path: str | None = None
+    width: int | None = None
+    height: int | None = None
+    components: list[_ComponentData] = Field(
+        default_factory=lambda: list[_ComponentData]()
+    )
+    metadata: dict[str, Any] = Field(default_factory=dict)
+
+
+class _DocumentData(BaseModel):
+    document_id: str
+    pages: list[_PageData] = Field(default_factory=lambda: list[_PageData]())
+    metadata: dict[str, Any] = Field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -43,18 +76,7 @@ class ParsedComponent:
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> "ParsedComponent":
-        bbox = data.get("bbox")
-        return cls(
-            type=data["type"],
-            component_id=data.get("component_id"),
-            level=data.get("level", "coarse"),
-            bbox=cast(BBox, tuple(bbox)) if bbox is not None else None,
-            order=data.get("order"),
-            content=data.get("content"),
-            source_path=data.get("source_path"),
-            children=[cls.from_dict(c) for c in data.get("children") or []],
-            metadata=data.get("metadata") or {},
-        )
+        return _component_from_data(_ComponentData.model_validate(data))
 
 
 @dataclass(frozen=True)
@@ -82,16 +104,7 @@ class ParsedPage:
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> "ParsedPage":
-        return cls(
-            page_id=data["page_id"],
-            image_path=data.get("image_path"),
-            width=data.get("width"),
-            height=data.get("height"),
-            components=[
-                ParsedComponent.from_dict(c) for c in data.get("components") or []
-            ],
-            metadata=data.get("metadata") or {},
-        )
+        return _page_from_data(_PageData.model_validate(data))
 
 
 @dataclass(frozen=True)
@@ -113,8 +126,37 @@ class ParsedDocument:
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> "ParsedDocument":
-        return cls(
-            document_id=data["document_id"],
-            pages=[ParsedPage.from_dict(p) for p in data.get("pages") or []],
-            metadata=data.get("metadata") or {},
-        )
+        return _document_from_data(_DocumentData.model_validate(data))
+
+
+def _component_from_data(data: _ComponentData) -> ParsedComponent:
+    return ParsedComponent(
+        type=data.type,
+        component_id=data.component_id,
+        level=data.level,
+        bbox=data.bbox,
+        order=data.order,
+        content=data.content,
+        source_path=data.source_path,
+        children=[_component_from_data(c) for c in data.children],
+        metadata=data.metadata,
+    )
+
+
+def _page_from_data(data: _PageData) -> ParsedPage:
+    return ParsedPage(
+        page_id=data.page_id,
+        image_path=data.image_path,
+        width=data.width,
+        height=data.height,
+        components=[_component_from_data(c) for c in data.components],
+        metadata=data.metadata,
+    )
+
+
+def _document_from_data(data: _DocumentData) -> ParsedDocument:
+    return ParsedDocument(
+        document_id=data.document_id,
+        pages=[_page_from_data(p) for p in data.pages],
+        metadata=data.metadata,
+    )

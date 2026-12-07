@@ -36,7 +36,8 @@ def contains_center(outer: BBox, inner: BBox) -> bool:
 
 
 class _BBoxBlock(Protocol):
-    bbox: BBox
+    @property
+    def bbox(self) -> BBox: ...
 
 
 def contained_blocks[T: _BBoxBlock](

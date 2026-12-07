@@ -35,20 +35,26 @@ Hard format rules:
 - Before returning, verify EVERY bbox satisfies left < right AND top < bottom.
   Invalid example: [480, 970, 920, 102] is wrong because top (970) > bottom (102).
 - "label" MUST be a non-empty short string naming the object.
-- "description" MUST be a short string, at most 80 characters and at most 12 words. Describe only what is distinctive.
+- "description" MUST be a short string, at most 80 characters and at most
+  12 words. Describe only what is distinctive.
 - "confidence" is optional and, when present, MUST be a number from 0 to 1.
 
 Content rules:
 - Only include objects that are actually visible in the crop.
-- Return only distinct, clearly visible objects. Fewer is expected. Never add objects just to reach a limit.
+- Return only distinct, clearly visible objects. Fewer is expected. Never
+  add objects just to reach a limit.
 - Do not return the whole crop as one object unless it is genuinely a single object.
 - If the crop contains only text or no distinct visual object,
-  return a summary of the visible text's overall purpose when clear and set "objects" to [].
+  return a summary of the visible text's overall purpose when clear and
+  set "objects" to [].
 
 Examples:
 
 One object:
-{"summary": "A signed approval form with a handwritten signature.", "objects": [{"label": "signature", "bbox": [120, 540, 480, 620], "description": "Handwritten signature in blue ink.", "confidence": 0.93}]}
+{"summary": "A signed approval form with a handwritten signature.",
+ "objects": [{"label": "signature", "bbox": [120, 540, 480, 620],
+              "description": "Handwritten signature in blue ink.",
+              "confidence": 0.93}]}
 
 No objects:
 {"summary": "A paragraph explaining the warranty conditions.", "objects": []}

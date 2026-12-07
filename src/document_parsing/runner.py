@@ -193,6 +193,7 @@ def _parse_dataset_manifest_stream(
                     detector.detect_documents(
                         (value.doc_id, paths) for value, paths in pending_entries
                     ),
+                    strict=False,
                 )
             ),
             output_dir,

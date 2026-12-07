@@ -96,13 +96,14 @@ class DocLayoutDetector:
         )
 
         detections: dict[str, list[dict[str, Any]]] = {}
-        for image_path, result in zip(batch, results):
+        for image_path, result in zip(batch, results, strict=False):
             components: list[dict[str, Any]] = []
             for order, (box, confidence, class_id) in enumerate(
                 zip(
                     result.boxes.xyxy.tolist(),
                     result.boxes.conf.tolist(),
                     result.boxes.cls.tolist(),
+                    strict=False,
                 )
             ):
                 label = result.names[int(class_id)]

@@ -100,7 +100,9 @@ class DocLayoutAdapter:
             if not image_path.is_file():
                 raise FileNotFoundError(f"Page image not found: {image_path}")
             ocr_blocks = (
-                ocr_provider.read(page_id, image_path) if ocr_provider is not None else []
+                ocr_provider.read(page_id, image_path)
+                if ocr_provider is not None
+                else []
             )
             width, height = _image_size(image_path)
             pages.append(

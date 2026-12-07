@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from typing import cast
 
 from ..models import ParsedDocument
 from ..support.files import dump_json
@@ -17,12 +18,15 @@ def manifest_fingerprint_matches(output_dir: Path, fingerprint: str | None) -> b
     if fingerprint is None:
         return False
     try:
-        manifest = json.loads(
+        manifest: object = json.loads(
             (output_dir / "manifest.json").read_text(encoding="utf-8")
         )
     except (OSError, json.JSONDecodeError):
         return False
-    return isinstance(manifest, dict) and manifest.get("config_fingerprint") == fingerprint
+    if not isinstance(manifest, dict):
+        return False
+    stored: object = cast(dict[str, object], manifest).get("config_fingerprint")
+    return isinstance(stored, str) and stored == fingerprint
 
 
 def document_written(document_id: str, output_dir: Path) -> bool:

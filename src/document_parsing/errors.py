@@ -3,7 +3,10 @@ class MissingInputError(FileNotFoundError):
 
 
 class ExtractionError(ValueError):
-    """A fine extractor failed on one component's data; safe mode records it and continues."""
+    """A fine extractor failed on one component's data.
+
+    Safe mode records it and continues.
+    """
 
 
 class ProviderError(RuntimeError):

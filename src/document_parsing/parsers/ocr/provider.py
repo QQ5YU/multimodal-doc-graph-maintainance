@@ -180,7 +180,7 @@ def _run_paddleocr(paddle: PaddleV2Engine | PaddleV3Engine, path: str) -> list[O
         texts: Sequence[object] = item.get("rec_texts", [])
         scores: Sequence[object] = item.get("rec_scores", [])
         rows: list[OCRRow] = []
-        for box, text, score in zip(boxes, texts, scores):
+        for box, text, score in zip(boxes, texts, scores, strict=False):
             raw_points: object = (
                 box.tolist() if isinstance(box, SupportsToList) else box
             )

@@ -5,7 +5,7 @@ import shutil
 import subprocess
 from pathlib import Path
 
-_TIER = "flash" 
+_TIER = "flash"
 
 
 class MineruParser:
