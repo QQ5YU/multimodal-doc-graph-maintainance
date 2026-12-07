@@ -2,37 +2,34 @@ from __future__ import annotations
 
 import base64
 import json
-import sys
+import logging
 import time
-from typing import Literal, Protocol, cast
+from typing import cast
 from urllib.error import HTTPError, URLError
 from urllib import request
 
-from .models import VLM_RESPONSE_SCHEMA
+from ...config import ResponseFormat
+from ...errors import ExtractionError, ProviderError
+from .models import VLM_RESPONSE_SCHEMA, VLMResponse
+
+logger = logging.getLogger(__name__)
 
 _MAX_VLM_DIAGNOSTIC_LENGTH = 4000
 
 
-class _FatalVLMError(RuntimeError):
+class _FatalVLMError(ProviderError):
     """Marks a VLM request error that retrying cannot fix."""
 
 
-class VLMTruncatedError(ValueError):
+class VLMTruncatedError(ExtractionError):
     """Model hit the output token cap; retrying the same request cannot help."""
 
 
-def _print_vlm_diagnostic(reason: str, text: str) -> None:
-    print(
-        f"[vlm] {reason}: "
-        f"{text[:_MAX_VLM_DIAGNOSTIC_LENGTH]}"
-        f"{'... [truncated]' if len(text) > _MAX_VLM_DIAGNOSTIC_LENGTH else ''}",
-        file=sys.stderr,
-        flush=True,
+def _log_vlm_diagnostic(reason: str, text: str) -> None:
+    truncated = text[:_MAX_VLM_DIAGNOSTIC_LENGTH] + (
+        "... [truncated]" if len(text) > _MAX_VLM_DIAGNOSTIC_LENGTH else ""
     )
-
-
-class VLMProvider(Protocol):
-    def describe(self, image: bytes, prompt: str) -> object: ...
+    logger.warning("%s: %s", reason, truncated)
 
 
 class OpenAICompatibleVLMProvider:
@@ -45,7 +42,7 @@ class OpenAICompatibleVLMProvider:
         api_key: str | None = None,
         timeout: float = 120.0,
         extra_body: dict[str, object] | None = None,
-        response_format: Literal["json_schema", "json_object", "none"] = "json_schema",
+        response_format: ResponseFormat = "json_schema",
         max_retries: int = 2,
         retry_backoff: float = 1.0,
     ) -> None:
@@ -62,7 +59,7 @@ class OpenAICompatibleVLMProvider:
         self.max_retries = max_retries
         self.retry_backoff = retry_backoff
 
-    def describe(self, image: bytes, prompt: str) -> object:
+    def describe(self, image: bytes, prompt: str) -> VLMResponse:
         attempts = self.max_retries + 1
         for attempt in range(attempts):
             try:
@@ -71,23 +68,27 @@ class OpenAICompatibleVLMProvider:
                 raise
             except VLMTruncatedError:
                 raise
-            except (ValueError, RuntimeError) as exc:
+            except (ProviderError, ValueError) as exc:
                 if attempt == attempts - 1:
-                    raise
+                    if isinstance(exc, ProviderError):
+                        raise
+                    raise ExtractionError(str(exc)) from exc
                 delay = self.retry_backoff * (2**attempt)
-                print(
-                    f"[vlm] retry {attempt + 1}/{self.max_retries} in "
-                    f"{delay:.0f}s after {type(exc).__name__}: {exc}",
-                    file=sys.stderr,
-                    flush=True,
+                logger.warning(
+                    "retry %d/%d in %.0fs after %s: %s",
+                    attempt + 1,
+                    self.max_retries,
+                    delay,
+                    type(exc).__name__,
+                    exc,
                 )
                 time.sleep(delay)
         raise AssertionError("[vlm] unreachable")
 
-    def _describe_once(self, image: bytes, prompt: str) -> object:
+    def _describe_once(self, image: bytes, prompt: str) -> VLMResponse:
         http_request = self._build_request(image, prompt)
         body = self._post_json(http_request)
-        return self._extract_message_json(body)
+        return VLMResponse.model_validate(self._extract_message_json(body))
 
     def _build_request(self, image: bytes, prompt: str) -> request.Request:
         payload: dict[str, object] = {
@@ -136,13 +137,13 @@ class OpenAICompatibleVLMProvider:
                 raw_response = response.read().decode("utf-8", errors="replace")
                 return json.loads(raw_response)
         except json.JSONDecodeError as exc:
-            _print_vlm_diagnostic(
+            _log_vlm_diagnostic(
                 "response is not valid JSON; raw response", repr(raw_response)
             )
-            raise RuntimeError(f"VLM request failed: {self.endpoint}") from exc
+            raise ProviderError(f"VLM request failed: {self.endpoint}") from exc
         except HTTPError as exc:
             body_text = exc.read().decode("utf-8", errors="replace")
-            _print_vlm_diagnostic(
+            _log_vlm_diagnostic(
                 f"HTTP {exc.code} from {self.endpoint}; body", body_text
             )
             hint = ""
@@ -152,22 +153,21 @@ class OpenAICompatibleVLMProvider:
                     "try parsing.image_vlm.response_format: json_object"
                 )
             error_type = (
-                _FatalVLMError if (exc.code != 429 and exc.code < 500) else RuntimeError
+                _FatalVLMError if (exc.code != 429 and exc.code < 500) else ProviderError
             )
             raise error_type(
                 f"VLM request failed: {self.endpoint} (HTTP {exc.code}){hint}"
             ) from exc
         except (URLError, TimeoutError) as exc:
-            raise RuntimeError(f"VLM request failed: {self.endpoint}") from exc
+            raise ProviderError(f"VLM request failed: {self.endpoint}") from exc
 
     def _extract_message_json(self, body: object) -> object:
         if not isinstance(body, dict):
-            _print_vlm_diagnostic(
+            _log_vlm_diagnostic(
                 "response has no message content; raw response", repr(body)
             )
             raise ValueError(
                 "VLM response has no valid JSON message content; "
-                "raw response was printed above"
             )
         body_data = cast(dict[str, object], body)
         choices = body_data.get("choices")
@@ -198,24 +198,21 @@ class OpenAICompatibleVLMProvider:
             else missing
         )
         if content is missing:
-            _print_vlm_diagnostic(
+            _log_vlm_diagnostic(
                 "response has no message content; raw response", repr(body_data)
             )
             raise ValueError(
                 "VLM response has no valid JSON message content; "
-                "raw response was printed above"
             )
         if not isinstance(content, str):
-            _print_vlm_diagnostic("message content is not a JSON string", repr(content))
+            _log_vlm_diagnostic("message content is not a JSON string", repr(content))
             raise ValueError(
                 "VLM response has no valid JSON message content; "
-                "raw response was printed above"
             )
         try:
             return json.loads(content)
         except json.JSONDecodeError as exc:
-            _print_vlm_diagnostic("message content is not valid JSON", content)
+            _log_vlm_diagnostic("message content is not valid JSON", content)
             raise ValueError(
                 "VLM response has no valid JSON message content; "
-                "raw response was printed above"
             ) from exc

@@ -2,9 +2,12 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 
+from ..errors import ExtractionError
 from ..models import ParsedComponent, ParsedPage
 from ..parsers.ocr import OCRBlock
-from .base import FineExtraction, contained_blocks, union_bbox
+from ..support.geometry import contained_blocks
+from .helpers import union_bbox
+from .models import FineExtraction
 
 
 class TableFineExtractor:
@@ -15,15 +18,12 @@ class TableFineExtractor:
         ocr_blocks: Sequence[OCRBlock],
     ) -> FineExtraction:
         if not component.component_id:
-            raise ValueError("Table component is missing component_id")
+            raise ExtractionError("Table component is missing component_id")
         if not component.bbox:
-            raise ValueError("Table component is missing bbox")
-        matched = sorted(
-            contained_blocks(component.bbox, ocr_blocks),
-            key=lambda block: (block.bbox[1], block.bbox[0]),
-        )
+            raise ExtractionError("Table component is missing bbox")
+        matched = contained_blocks(component.bbox, ocr_blocks)
         if not matched:
-            raise ValueError(
+            raise ExtractionError(
                 f"No OCR blocks found inside table {component.component_id}"
             )
         rows: list[list[OCRBlock]] = []
@@ -32,20 +32,23 @@ class TableFineExtractor:
                 rows.append([block])
             else:
                 rows[-1].append(block)
-        return FineExtraction(children=[
-            ParsedComponent(
-                type="row",
-                component_id=f"{component.component_id}_r{index:02d}",
-                level="fine",
-                bbox=union_bbox(block.bbox for block in row),
-                order=index,
-                content=" ".join(
-                    block.text for block in sorted(row, key=lambda item: item.bbox[0])
-                ),
-                metadata={"extractor": "ocr_geometry", "block_count": len(row)},
-            )
-            for index, row in enumerate(rows)
-        ])
+        return FineExtraction(
+            children=[
+                ParsedComponent(
+                    type="row",
+                    component_id=f"{component.component_id}_r{index:02d}",
+                    level="fine",
+                    bbox=union_bbox(block.bbox for block in row),
+                    order=index,
+                    content=" ".join(
+                        block.text
+                        for block in sorted(row, key=lambda item: item.bbox[0])
+                    ),
+                    metadata={"extractor": "ocr_geometry", "block_count": len(row)},
+                )
+                for index, row in enumerate(rows)
+            ]
+        )
 
 
 def _same_row(row: Sequence[OCRBlock], block: OCRBlock) -> bool:

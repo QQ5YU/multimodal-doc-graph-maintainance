@@ -1,9 +1,9 @@
-import logging
 from typing import cast
 
 from pydantic import BaseModel, ValidationError, field_validator
 
-logger = logging.getLogger(__name__)
+from ...models import BBox
+from .helpers import normalized_bbox
 
 VLM_RESPONSE_SCHEMA: dict[str, object] = {
     "type": "object",
@@ -45,7 +45,7 @@ VLM_RESPONSE_SCHEMA: dict[str, object] = {
 
 class VLMObject(BaseModel):
     label: str
-    bbox: tuple[float, float, float, float]
+    bbox: BBox
     description: str | None = None
     confidence: float | None = None
 
@@ -58,8 +58,8 @@ class VLMObject(BaseModel):
 
     @field_validator("bbox", mode="before")
     @classmethod
-    def _validate_bbox(cls, value: object) -> tuple[float, float, float, float]:
-        bbox = _normalized_bbox(value)
+    def _validate_bbox(cls, value: object) -> BBox:
+        bbox = normalized_bbox(value)
         if bbox is None:
             raise ValueError("bbox is outside the Qwen grid")
         return bbox
@@ -83,25 +83,6 @@ class VLMObject(BaseModel):
         ):
             raise ValueError("confidence must be between 0 and 1")
         return float(value)
-
-
-_ERROR_ORDER = {
-    "label": 0,
-    "bbox": 1,
-    "description": 2,
-    "confidence": 3,
-}
-
-
-def _first_error_field(error: ValidationError) -> str | None:
-    locations = [
-        item["loc"][0]
-        for item in error.errors()
-        if item["loc"] and isinstance(item["loc"][0], str)
-    ]
-    if not locations:
-        return None
-    return min(locations, key=lambda name: _ERROR_ORDER.get(name, len(_ERROR_ORDER)))
 
 
 class VLMResponse(BaseModel):
@@ -128,43 +109,6 @@ class VLMResponse(BaseModel):
             try:
                 obj = VLMObject.model_validate(raw_item)
             except ValidationError as exc:
-                field = _first_error_field(exc)
-                if field == "bbox":
-                    logger.warning(
-                        "Dropping VLM object %d due to invalid bbox: %s",
-                        index,
-                        exc,
-                    )
-                    continue
                 raise ValueError(f"VLM object {index}: {exc}") from exc
             objects.append(obj)
         return objects
-
-
-def _normalized_bbox(value: object) -> tuple[float, float, float, float] | None:
-    if not isinstance(value, list):
-        return None
-    values = cast(list[object], value)
-    if len(values) != 4:
-        return None
-    if any(
-        isinstance(item, bool) or not isinstance(item, (int, float)) for item in values
-    ):
-        return None
-    numbers = [float(item) for item in values if isinstance(item, (int, float))]
-    if len(numbers) != 4:
-        return None
-    left, top, right, bottom = numbers
-    if max(left, top, right, bottom) <= 1.0:
-        return None
-    if not (0.0 <= left < right <= 1000.0):
-        return None
-    if not (0.0 <= top < bottom <= 1000.0):
-        return None
-
-    return (
-        left / 1000.0,
-        top / 1000.0,
-        right / 1000.0,
-        bottom / 1000.0,
-    )
