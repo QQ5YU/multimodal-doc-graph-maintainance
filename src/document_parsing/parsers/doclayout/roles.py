@@ -1,11 +1,10 @@
 """Label -> role classification for DocLayout components.
 
-Pure functions shared by the adapter, the fine dispatcher, and the one-off
-reclassify migration.
+Pure functions shared by the adapter and the fine dispatcher.
 """
 from __future__ import annotations
 
-BBox = tuple[float, float, float, float]
+from ...models import BBox
 
 DISCARD_LABELS = frozenset({"abandon"})
 PAGE_IMAGE_AREA_RATIO = 0.30
