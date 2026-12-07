@@ -8,3 +8,6 @@ class InputType(StrEnum):
     DATASET_MANIFEST = "dataset_manifest"
     PDF = "pdf"
     IMAGES = "images"
+
+
+IMAGE_SUFFIXES = frozenset({".jpg", ".jpeg", ".png", ".webp"})

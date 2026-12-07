@@ -66,8 +66,10 @@ image
 ```
 
 Layout detection provides region labels, bounding boxes, and confidence
-scores. Existing OCR provides text and OCR bounding boxes. OCR is reused
-instead of running a second OCR engine during dataset preparation.
+scores. OCR lines come from a provider selected by the runner: precomputed
+dataset OCR files when present, otherwise a locally installed engine from
+`parsing.ocr` configuration, cached under its `output_dir`. For DocLayout
+inputs the run fails fast when neither source is available.
 
 The normalized document representation is:
 
@@ -285,7 +287,7 @@ The implementation separates responsibilities as follows:
 ```text
 parsers/
     doclayout/       raw page image -> layout detections
-    ocr/             existing OCR JSON -> OCR blocks
+    ocr/             OCR blocks from precomputed JSON or a local engine
     mineru/          PDF -> structured content
 
 extractors/
@@ -306,7 +308,7 @@ The intended workflow is:
 
 ```text
 dataset manifest
-    -> layout detection + existing OCR alignment
+    -> layout detection + OCR alignment (precomputed or local engine)
     -> coarse normalized documents
     -> fine extraction
     -> graph construction
@@ -335,7 +337,7 @@ skipped, so an interrupted run does not need to restart from zero.
 - configuration-driven dataset manifests;
 - streaming document output;
 - layout detection with DocLayout-YOLO;
-- reuse and alignment of existing OCR;
+- precomputed-OCR reuse with local-engine fallback and caching;
 - normalized document schema;
 - deterministic component identifiers;
 - nested coarse/fine component representation;
@@ -359,7 +361,8 @@ skipped, so an interrupted run does not need to restart from zero.
    deterministic identifier.
 2. **Separate parsing from graph learning**: normalized records should be
    reusable by graph construction and fine extraction.
-3. **Reuse existing OCR**: dataset preparation should not duplicate OCR work.
+3. **Reuse OCR when available**: prefer precomputed OCR, fall back to a
+   configured local engine, and cache its output so runs stay deterministic.
 4. **Independent extractors**: paragraph, table, and image extraction should be
    independently testable and replaceable.
 5. **Provider-agnostic VLM integration**: model endpoint and model name belong

@@ -1,4 +1,4 @@
-from typing import Annotated, Any, cast
+from typing import Annotated, Any
 
 from pydantic import (
     BaseModel,
@@ -8,32 +8,9 @@ from pydantic import (
 )
 
 from ...models import BBox
+from .helpers import validated_bbox
 
-
-def _bbox(value: object) -> BBox | None:
-    if not isinstance(value, (list, tuple)):
-        return None
-    values = list(cast(list[object] | tuple[object, ...], value))
-    if len(values) != 4:
-        return None
-    numbers: list[float] = []
-    for item in values:
-        if isinstance(item, bool) or not isinstance(item, (int, float)):
-            return None
-        numbers.append(float(item))
-    return (numbers[0], numbers[1], numbers[2], numbers[3])
-
-
-def _validated_bbox(value: object) -> BBox | None:
-    if value is None:
-        return None
-    bbox = _bbox(value)
-    if bbox is None:
-        raise ValueError("expected four numbers")
-    return bbox
-
-
-BBoxField = Annotated[BBox | None, BeforeValidator(_validated_bbox)]
+BBoxField = Annotated[BBox | None, BeforeValidator(validated_bbox)]
 
 
 class MineruItem(BaseModel):

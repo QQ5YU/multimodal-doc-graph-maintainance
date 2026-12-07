@@ -9,6 +9,7 @@ from pydantic import (
 )
 
 from ...models import BBox
+from .helpers import coordinate
 
 
 @dataclass(frozen=True)
@@ -18,13 +19,7 @@ class OCRBlock:
     confidence: float | None = None
 
 
-def _coordinate(value: object) -> float:
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
-        raise ValueError("coordinate must be a number")
-    return float(value)
-
-
-Coordinate = Annotated[float, BeforeValidator(_coordinate)]
+Coordinate = Annotated[float, BeforeValidator(coordinate)]
 
 
 class OCRBoundingBoxInput(BaseModel):

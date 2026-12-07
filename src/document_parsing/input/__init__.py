@@ -1,4 +1,5 @@
+from .manifest import manifest_entries
 from .resolver import resolve_input_type
-from .types import InputType
+from .models import InputType
 
-__all__ = ["InputType", "resolve_input_type"]
+__all__ = ["InputType", "manifest_entries", "resolve_input_type"]

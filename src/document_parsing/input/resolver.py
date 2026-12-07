@@ -2,10 +2,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from .types import InputType
+from .models import IMAGE_SUFFIXES, InputType
 from ..errors import MissingInputError
-
-_IMAGE_SUFFIXES = {".jpg", ".jpeg", ".png", ".webp"}
 
 
 def resolve_input_type(path: Path, requested: InputType) -> InputType:
@@ -19,11 +17,11 @@ def resolve_input_type(path: Path, requested: InputType) -> InputType:
             return InputType.PDF
         if suffix == ".jsonl":
             return InputType.DATASET_MANIFEST
-        if suffix in _IMAGE_SUFFIXES:
+        if suffix in IMAGE_SUFFIXES:
             return InputType.IMAGES
 
     if path.is_dir() and any(
-        candidate.suffix.lower() in _IMAGE_SUFFIXES
+        candidate.suffix.lower() in IMAGE_SUFFIXES
         for candidate in path.iterdir()
         if candidate.is_file()
     ):
@@ -47,7 +45,7 @@ def _validate_path(path: Path, input_type: InputType) -> None:
         raise ValueError(f"Input must be a JSONL dataset manifest: {path}")
 
     if input_type is InputType.IMAGES:
-        if path.is_file() and path.suffix.lower() in _IMAGE_SUFFIXES:
+        if path.is_file() and path.suffix.lower() in IMAGE_SUFFIXES:
             return
         if path.is_dir():
             return
