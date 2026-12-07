@@ -1,4 +1,11 @@
 from .manifest import write_manifest
-from .writer import write_document
+from .models import ParsingSummary
+from .writer import document_written, manifest_fingerprint_matches, write_document
 
-__all__ = ["write_document", "write_manifest"]
+__all__ = [
+    "ParsingSummary",
+    "document_written",
+    "manifest_fingerprint_matches",
+    "write_document",
+    "write_manifest",
+]
