@@ -1,4 +1,3 @@
-# Paths are relative to the repository root.
 dataset_dir: dataset/MP-DocVQA
 
 parsing:
@@ -10,7 +9,14 @@ parsing:
     confidence: 0.2
     device: cpu
     output_dir: artifacts/doclayout
-  # OpenAI-compatible VLM endpoint used for image fine extraction.
+  ocr:
+    engine: rapidocr
+    output_dir: artifacts/ocr
+    lang: en
+    device: cpu
+    engine_options: {}
+  paragraph:
+    lang: en
   image_vlm:
     endpoint: http://host.docker.internal:11434/v1/chat/completions
     model: qwen3.5:4b

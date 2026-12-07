@@ -1,51 +1,109 @@
 from __future__ import annotations
 
-import json
+import logging
 from collections import deque
 from concurrent.futures import Future, ThreadPoolExecutor
-from dataclasses import replace
+from dataclasses import dataclass
 from pathlib import Path
-from collections.abc import Iterator
-from typing import Any
+from collections.abc import Iterable, Iterator, Sequence
+from typing import Any, Protocol
 
-from pydantic import BaseModel, Field, ValidationError
-
-from .input import InputType, resolve_input_type
-from .models import (
-    DatasetManifestEntry,
-    ParsedComponent,
-    ParsedDocument,
-    ParsedPage,
+from .extractors.base import FineDispatcher
+from .extractors.dispatcher import extract_fine_components
+from .input import InputType, manifest_entries
+from .models import DatasetManifestEntry, ParsedDocument
+from .output import (
+    ParsingSummary,
+    document_written,
+    manifest_fingerprint_matches,
+    write_document,
+    write_manifest,
 )
-from .output import write_document, write_manifest
-from .parsers.doclayout import DocLayoutAdapter, DocLayoutDetector
-from .parsers.ocr import OCRBlock, OCRReader
-from .parsers.mineru import MineruAdapter, MineruParser
-from .extractors import FineComponentDispatcher, provider_from_config
+from .parsers.ocr import OCRProvider
 from .config import ParsingConfig
+from .support.files import stable_fingerprint
 
+
+logger = logging.getLogger(__name__)
 
 _WORKERS = 4
 
 
-class ParsingSummary(BaseModel):
-    input_type: str
-    documents: int = 0
-    pages: int = 0
-    output_files: list[str] = Field(default_factory=list)
-
-    def to_dict(self) -> dict[str, object]:
-        return self.model_dump()
+class DocumentDetector(Protocol):
+    def detect_images(self, input_paths: Path | Sequence[Path]) -> Path: ...
+    def detect_documents(
+        self, documents: Iterable[tuple[str, Sequence[Path]]]
+    ) -> Iterator[dict[str, list[dict[str, Any]]]]: ...
 
 
-def run_parsing(config: ParsingConfig) -> ParsingSummary:
-    input_type = resolve_input_type(config.input_path, config.input_type)
-    summary = ParsingSummary(input_type=input_type.value)
+class DetectionAdapter(Protocol):
+    def parse(
+        self,
+        detections_path: Path,
+        images_dir: Path | None = None,
+        ocr_provider: OCRProvider | None = None,
+    ) -> list[ParsedDocument]: ...
+    def parse_dataset_entry(
+        self,
+        value: DatasetManifestEntry,
+        images_dir: Path,
+        detections: dict[str, list[dict[str, Any]]],
+        manifest_path: Path,
+        ocr_provider: OCRProvider | None = None,
+    ) -> ParsedDocument: ...
+
+
+class ContentListParser(Protocol):
+    def parse(self, input_path: Path) -> Path: ...
+
+
+class ContentListAdapter(Protocol):
+    def parse(
+        self, content_list_path: Path, document_id: str | None = None
+    ) -> list[ParsedDocument]: ...
+
+
+@dataclass(frozen=True)
+class PipelineDeps:
+    ocr_provider: OCRProvider | None
+    dispatcher: FineDispatcher
+    detector: DocumentDetector | None
+    doclayout_adapter: DetectionAdapter
+    mineru_parser: ContentListParser | None
+    mineru_adapter: ContentListAdapter | None
+
+
+def _config_fingerprint(config: ParsingConfig) -> str:
+    image_vlm = config.image_vlm.model_dump(mode="json")
+    image_vlm.pop("api_key_env", None)
+    return stable_fingerprint(
+        {
+            "image_vlm": image_vlm,
+            "paragraph_lang": config.paragraph_lang,
+            "doclayout_model_path": str(config.doclayout_model_path.resolve()),
+            "doclayout_confidence": config.doclayout_confidence,
+            "doclayout_device": config.doclayout_device,
+            "ocr_engine": config.ocr_engine,
+            "ocr_lang": config.ocr_lang,
+            "ocr_device": config.ocr_device,
+            "ocr_engine_options": config.ocr_engine_options,
+            "mineru_command": config.mineru_command,
+        }
+    )
+
+
+def run_parsing(
+    config: ParsingConfig, input_type: InputType, deps: PipelineDeps
+) -> ParsingSummary:
+    summary = ParsingSummary(
+        input_type=input_type,
+        config_fingerprint=_config_fingerprint(config),
+    )
 
     if input_type is InputType.DATASET_MANIFEST:
-        _parse_dataset_manifest_stream(config, summary)
+        _parse_dataset_manifest_stream(config, summary, deps)
     else:
-        _parse_standard_stream(config, input_type, summary)
+        _parse_standard_stream(config, input_type, summary, deps)
 
     write_manifest(config.output_dir, summary.to_dict())
 
@@ -56,179 +114,117 @@ def _parse_standard_stream(
     config: ParsingConfig,
     input_type: InputType,
     summary: ParsingSummary,
+    deps: PipelineDeps,
 ) -> None:
-    documents = _run_coarse_parsing(config, input_type)
+    documents = _run_coarse_parsing(config, input_type, deps)
+    resumable = manifest_fingerprint_matches(
+        config.output_dir, summary.config_fingerprint
+    )
     pending_documents = [
         document
         for document in documents
-        if not _document_output_exists(
-            document.document_id,
-            config.output_dir,
+        if not (
+            resumable and document_written(document.document_id, config.output_dir)
         )
     ]
     skipped = len(documents) - len(pending_documents)
 
     if skipped:
-        print(
-            f"[parser] resuming, skipped {skipped} already-written documents",
-            flush=True,
-        )
+        logger.info("resuming, skipped %d already-written documents", skipped)
     if not pending_documents:
-        print("[parser] all documents already written", flush=True)
+        logger.info("all documents already written")
         return
 
-    dispatcher = _fine_components_dispatcher(config)
-    ocr_reader = _ocr_reader(config)
-
     with ThreadPoolExecutor(max_workers=_WORKERS) as pool:
-        pending: deque[Future[ParsedDocument]] = deque()
-        for document in pending_documents:
-            pending.append(
+        _drain_and_write_bounded(
+            (
                 pool.submit(
-                    _extract_fine_components,
+                    extract_fine_components,
                     document,
-                    dispatcher,
-                    ocr_reader,
+                    deps.dispatcher,
+                    deps.ocr_provider,
                 )
-            )
-            if len(pending) >= _WORKERS * 2:
-                _write_parsed(pending.popleft(), config.output_dir, summary)
-        while pending:
-            _write_parsed(pending.popleft(), config.output_dir, summary)
+                for document in pending_documents
+            ),
+            config.output_dir,
+            summary,
+        )
 
 
 def _parse_dataset_manifest_stream(
     config: ParsingConfig,
     summary: ParsingSummary,
+    deps: PipelineDeps,
 ) -> None:
-    entries = list(_manifest_entries(config.manifest_path, config.images_dir))
+    entries = list(manifest_entries(config.manifest_path, config.images_dir))
     output_dir = config.output_dir
+    resumable = manifest_fingerprint_matches(output_dir, summary.config_fingerprint)
     pending_entries = [
         entry
         for entry in entries
-        if not _document_output_exists(entry[0].doc_id, output_dir)
+        if not (resumable and document_written(entry[0].doc_id, output_dir))
     ]
     skipped = len(entries) - len(pending_entries)
 
     if skipped:
-        print(
-            f"[parser] resuming, skipped {skipped} already-written documents",
-            flush=True,
-        )
+        logger.info("resuming, skipped %d already-written documents", skipped)
 
     if not pending_entries:
-        print("[parser] all documents already written", flush=True)
+        logger.info("all documents already written")
         return
 
-    detector = _doclayout_detector(config)
-    adapter = DocLayoutAdapter()
-    dispatcher = _fine_components_dispatcher(config)
-    ocr_reader = _ocr_reader(config)
+    detector = deps.detector
+    if detector is None:
+        raise RuntimeError("manifest parsing requires a DocLayout detector")
 
     with ThreadPoolExecutor(max_workers=_WORKERS) as pool:
-        pending: deque[Future[ParsedDocument]] = deque()
-        for (value, _), document_detections in zip(
-            pending_entries,
-            detector.detect_documents(
-                (value.doc_id, paths) for value, paths in pending_entries
-            ),
-        ):
-            pending.append(
+        _drain_and_write_bounded(
+            (
                 pool.submit(
                     _parse_and_extract_entry,
-                    adapter,
+                    deps,
                     value,
                     config.images_dir,
                     document_detections,
                     config.manifest_path,
-                    ocr_reader,
-                    dispatcher,
                 )
-            )
-            if len(pending) >= _WORKERS * 2:
-                _write_parsed(pending.popleft(), output_dir, summary)
-        while pending:
-            _write_parsed(pending.popleft(), output_dir, summary)
+                for (value, _), document_detections in zip(
+                    pending_entries,
+                    detector.detect_documents(
+                        (value.doc_id, paths) for value, paths in pending_entries
+                    ),
+                )
+            ),
+            output_dir,
+            summary,
+        )
 
 
 def _parse_and_extract_entry(
-    adapter: DocLayoutAdapter,
+    deps: PipelineDeps,
     value: DatasetManifestEntry,
     images_dir: Path,
     detections: dict[str, list[dict[str, Any]]],
     manifest_path: Path,
-    ocr_reader: OCRReader | None,
-    dispatcher: FineComponentDispatcher,
 ) -> ParsedDocument:
-    document = adapter.parse_dataset_entry(
-        value, images_dir, detections, manifest_path, ocr_reader
+    document = deps.doclayout_adapter.parse_dataset_entry(
+        value, images_dir, detections, manifest_path, deps.ocr_provider
     )
-    return _extract_fine_components(document, dispatcher, ocr_reader)
+    return extract_fine_components(document, deps.dispatcher, deps.ocr_provider)
 
 
-def _fine_components_dispatcher(config: ParsingConfig) -> FineComponentDispatcher:
-    return FineComponentDispatcher(provider_from_config(config.image_vlm))
-
-
-def _doclayout_detector(config: ParsingConfig) -> DocLayoutDetector:
-    return DocLayoutDetector(
-        model_path=config.doclayout_model_path,
-        output_dir=config.doclayout_output_dir,
-        confidence=config.doclayout_confidence,
-        device=config.doclayout_device,
-    )
-
-
-def _ocr_reader(config: ParsingConfig) -> OCRReader | None:
-    return OCRReader(config.ocr_dir) if config.ocr_dir.is_dir() else None
-
-
-def _extract_fine_components(
-    document: ParsedDocument,
-    dispatcher: FineComponentDispatcher,
-    ocr_reader: OCRReader | None,
-) -> ParsedDocument:
-    pages: list[ParsedPage] = []
-
-    for page in document.pages:
-        ocr_blocks = _extract_page_ocr_blocks(page, ocr_reader)
-        components: list[ParsedComponent] = []
-        for component in page.components:
-            if (
-                component.type == "image"
-                and not component.source_path
-                and not page.image_path
-            ):
-                continue
-            components.append(
-                dispatcher.extract(component, page, ocr_blocks, safe=True)
-            )
-        pages.append(replace(page, components=components))
-
-    return replace(document, pages=pages)
-
-
-def _extract_page_ocr_blocks(
-    page: ParsedPage,
-    ocr_reader: OCRReader | None,
-) -> list[OCRBlock]:
-    if ocr_reader is not None:
-        if not page.image_path:
-            raise FileNotFoundError(
-                f"Page image path is required to read OCR for {page.page_id}"
-            )
-        return ocr_reader.read(page.page_id, Path(page.image_path))
-
-    blocks: list[OCRBlock] = []
-    for component in page.components:
-        if not component.content or not component.bbox:
-            continue
-        for line in component.content.splitlines():
-            text = line.strip()
-            if text:
-                blocks.append(OCRBlock(text, component.bbox))
-
-    return blocks
+def _drain_and_write_bounded(
+    futures: Iterable[Future[ParsedDocument]],
+    output_dir: Path,
+    summary: ParsingSummary,
+) -> None:
+    pending: deque[Future[ParsedDocument]] = deque()
+    for future in futures:
+        pending.append(future)
+        if len(pending) >= _WORKERS * 2:
+            _write_parsed(pending.popleft(), output_dir, summary)
+    while pending:
+        _write_parsed(pending.popleft(), output_dir, summary)
 
 
 def _write_parsed(
@@ -243,80 +239,35 @@ def _write_parsed(
     summary.output_files.append(str(output_path))
 
     if summary.documents == 1 or summary.documents % 10 == 0:
-        print(
-            f"[parser] {summary.documents} documents written",
-            flush=True,
-        )
-
-
-def _document_output_exists(
-    document_id: object,
-    *output_dirs: Path,
-) -> bool:
-    if not isinstance(document_id, str) or not document_id:
-        return False
-
-    for directory in output_dirs:
-        path = directory / f"{document_id}.json"
-        if not path.is_file():
-            continue
-        try:
-            text = path.read_text(encoding="utf-8", errors="replace")
-        except OSError:
-            return False
-
-        return '"vlm_error"' not in text
-    return False
+        logger.info("%d documents written", summary.documents)
 
 
 def _run_coarse_parsing(
-    config: ParsingConfig, input_type: InputType
+    config: ParsingConfig,
+    input_type: InputType,
+    deps: PipelineDeps,
 ) -> list[ParsedDocument]:
     if input_type is InputType.PDF:
-        content_list = MineruParser(
-            command=config.mineru_command,
-            output_dir=config.mineru_output_dir,
-        ).parse(config.input_path)
-        return MineruAdapter().parse(content_list, document_id=config.input_path.stem)
+        if deps.mineru_parser is None or deps.mineru_adapter is None:
+            raise RuntimeError("PDF parsing requires the MinerU parser and adapter")
+        content_list = deps.mineru_parser.parse(config.input_path)
+        return deps.mineru_adapter.parse(
+            content_list, document_id=config.input_path.stem
+        )
 
     if input_type is InputType.IMAGES:
-        detector = _doclayout_detector(config)
+        if deps.detector is None:
+            raise RuntimeError("image parsing requires a DocLayout detector")
         if config.input_path.is_dir():
-            detections = detector.detect_images(config.input_path)
+            detections = deps.detector.detect_images(config.input_path)
             images_dir = config.input_path
         else:
-            detections = detector.detect_images([config.input_path])
+            detections = deps.detector.detect_images([config.input_path])
             images_dir = config.input_path.parent
-        return DocLayoutAdapter().parse(
+        return deps.doclayout_adapter.parse(
             detections,
             images_dir,
-            ocr_reader=_ocr_reader(config),
+            ocr_provider=deps.ocr_provider,
         )
 
     raise ValueError(f"Unsupported input type: {input_type}")
-
-
-def _manifest_entries(
-    manifest_path: Path, images_dir: Path
-) -> Iterator[tuple[DatasetManifestEntry, list[Path]]]:
-    with manifest_path.open(encoding="utf-8") as handle:
-        for line_number, line in enumerate(handle, 1):
-            if not line.strip():
-                continue
-            try:
-                value = json.loads(line)
-            except json.JSONDecodeError as exc:
-                raise ValueError(
-                    "Invalid JSON in dataset manifest "
-                    f"{manifest_path}:{line_number}: {exc.msg} "
-                    f"(column {exc.colno})"
-                ) from exc
-
-            try:
-                entry = DatasetManifestEntry.model_validate(value)
-            except ValidationError as exc:
-                raise ValueError(
-                    f"Invalid dataset manifest entry: {manifest_path}:{line_number}: {exc}"
-                ) from exc
-
-            yield entry, [images_dir / f"{page_id}.jpg" for page_id in entry.page_ids]

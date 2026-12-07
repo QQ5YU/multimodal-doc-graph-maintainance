@@ -1,11 +1,12 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Literal, Mapping
+from typing import Literal, Mapping, TypeAlias
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from .input import InputType
+from .parsers.ocr.base import OCREngine
 from .support.files import load_config
 
 _DEFAULT_IMAGE_VLM_PROMPT = """\
@@ -31,6 +32,8 @@ Hard format rules:
 - bbox MUST satisfy:
   0 <= left < right <= 1000
   0 <= top < bottom <= 1000
+- Before returning, verify EVERY bbox satisfies left < right AND top < bottom.
+  Invalid example: [480, 970, 920, 102] is wrong because top (970) > bottom (102).
 - "label" MUST be a non-empty short string naming the object.
 - "description" MUST be a short string, at most 80 characters and at most 12 words. Describe only what is distinctive.
 - "confidence" is optional and, when present, MUST be a number from 0 to 1.
@@ -54,14 +57,14 @@ No objects:
 
 
 class MineruSettings(BaseModel):
-    model_config = ConfigDict(frozen=True)
+    model_config = ConfigDict(frozen=True, extra="forbid")
 
     command: str = "mineru"
     output_dir: Path = Path("artifacts/mineru")
 
 
 class DocLayoutSettings(BaseModel):
-    model_config = ConfigDict(frozen=True)
+    model_config = ConfigDict(frozen=True, extra="forbid")
 
     command: str = "doclayout-yolo"
     model_path: Path = Path(
@@ -72,8 +75,26 @@ class DocLayoutSettings(BaseModel):
     output_dir: Path = Path("artifacts/doclayout")
 
 
+class OCRSettings(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+    engine: OCREngine | None = None
+    output_dir: Path = Path("artifacts/ocr")
+    lang: str | None = None
+    device: str = "cpu"
+    engine_options: dict[str, object] = Field(default_factory=dict)
+
+
+class ParagraphSettings(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    lang: str = "en"
+
+
+ResponseFormat: TypeAlias = Literal["json_schema", "json_object", "none"]
+
+
 class ImageVLMConfig(BaseModel):
-    model_config = ConfigDict(frozen=True)
+    model_config = ConfigDict(frozen=True, extra="forbid")
 
     endpoint: str = "http://127.0.0.1:11434/v1/chat/completions"
     model: str | None = None
@@ -82,7 +103,7 @@ class ImageVLMConfig(BaseModel):
     max_image_size: int = 1024
     jpeg_quality: int = 85
     prompt: str = _DEFAULT_IMAGE_VLM_PROMPT
-    response_format: Literal["json_schema", "json_object", "none"] = "json_schema"
+    response_format: ResponseFormat = "json_schema"
     max_retries: int = 2
     retry_backoff: float = 1.0
     extra_body: dict[str, object] = Field(default_factory=dict)
@@ -96,17 +117,21 @@ class ImageVLMConfig(BaseModel):
 
 
 class ParsingSettings(BaseModel):
-    model_config = ConfigDict(frozen=True)
+    model_config = ConfigDict(frozen=True, extra="forbid")
 
     mineru: MineruSettings = Field(default_factory=MineruSettings)
     doclayout: DocLayoutSettings = Field(default_factory=DocLayoutSettings)
+    ocr: OCRSettings = Field(default_factory=OCRSettings)
+    paragraph: ParagraphSettings = Field(default_factory=ParagraphSettings)
     image_vlm: ImageVLMConfig = Field(default_factory=ImageVLMConfig)
 
 
 class ParsingConfig(BaseModel):
-    model_config = ConfigDict(frozen=True)
+    model_config = ConfigDict(frozen=True, extra="forbid")
 
     dataset_dir: Path
+    input_path_override: Path | None = None
+    output_dir_override: Path | None = None
     mineru_command: str = "mineru"
     mineru_output_dir: Path = Path("artifacts/mineru")
     doclayout_command: str = "doclayout-yolo"
@@ -116,6 +141,12 @@ class ParsingConfig(BaseModel):
     doclayout_confidence: float = 0.2
     doclayout_device: str = "cpu"
     doclayout_output_dir: Path = Path("artifacts/doclayout")
+    ocr_engine: OCREngine | None = None
+    ocr_output_dir: Path = Path("artifacts/ocr")
+    ocr_lang: str | None = None
+    ocr_device: str = "cpu"
+    ocr_engine_options: dict[str, object] = Field(default_factory=dict)
+    paragraph_lang: str = "en"
     image_vlm: ImageVLMConfig = Field(default_factory=ImageVLMConfig)
 
     @property
@@ -140,10 +171,14 @@ class ParsingConfig(BaseModel):
 
     @property
     def output_dir(self) -> Path:
+        if self.output_dir_override is not None:
+            return self.output_dir_override
         return self.dataset_dir / "prepared" / "documents"
 
     @property
     def input_path(self) -> Path:
+        if self.input_path_override is not None:
+            return self.input_path_override
         if self.manifest_path.exists():
             return self.manifest_path
         if self.images_dir.exists():
@@ -154,6 +189,8 @@ class ParsingConfig(BaseModel):
 
     @property
     def input_type(self) -> InputType:
+        if self.input_path_override is not None:
+            return InputType.AUTO
         if self.manifest_path.exists():
             return InputType.DATASET_MANIFEST
         if self.images_dir.exists():
@@ -170,6 +207,8 @@ class ParsingConfig(BaseModel):
     ) -> ParsingConfig:
         raw_values = load_config(path)
         dataset_override = overrides.get("dataset") if overrides else None
+        input_override = overrides.get("input_path") if overrides else None
+        output_override = overrides.get("output_dir") if overrides else None
         dataset_raw = dataset_override or raw_values.get("dataset_dir")
         if dataset_raw is None:
             raise ValueError("Missing required 'dataset_dir' in config or --dataset")
@@ -184,5 +223,17 @@ class ParsingConfig(BaseModel):
             doclayout_confidence=parsing.doclayout.confidence,
             doclayout_device=parsing.doclayout.device,
             doclayout_output_dir=parsing.doclayout.output_dir,
+            ocr_engine=parsing.ocr.engine,
+            ocr_output_dir=parsing.ocr.output_dir,
+            ocr_lang=parsing.ocr.lang,
+            ocr_device=parsing.ocr.device,
+            ocr_engine_options=parsing.ocr.engine_options,
+            paragraph_lang=parsing.paragraph.lang,
             image_vlm=parsing.image_vlm,
+            input_path_override=Path(str(input_override))
+            if input_override is not None
+            else None,
+            output_dir_override=Path(str(output_override))
+            if output_override is not None
+            else None,
         )
