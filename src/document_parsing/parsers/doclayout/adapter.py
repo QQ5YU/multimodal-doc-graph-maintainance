@@ -1,10 +1,8 @@
 from __future__ import annotations
 
-import json
 from pathlib import Path
 from typing import Any, cast
 
-from PIL import Image
 from pydantic import ValidationError
 
 from ...models import (
@@ -13,7 +11,9 @@ from ...models import (
     ParsedDocument,
     ParsedPage,
 )
-from ..ocr import OCRBlock, OCRReader, match_text_to_components
+from ...support.files import load_json
+from ...support.geometry import contained_blocks, image_size
+from ..ocr import OCRBlock, OCRProvider
 from .dedupe import dedupe_components
 from .models import DocLayoutObjectInput
 from .roles import (
@@ -28,12 +28,15 @@ class DocLayoutAdapter:
         self,
         detections_path: Path,
         images_dir: Path | None = None,
-        ocr_reader: OCRReader | None = None,
+        ocr_provider: OCRProvider | None = None,
     ) -> list[ParsedDocument]:
-        value = json.loads(detections_path.read_text(encoding="utf-8"))
+        value = load_json(detections_path)
         if not isinstance(value, dict):
-            raise ValueError(f"DocLayout detections must be an object: {detections_path}")
+            raise ValueError(
+                f"DocLayout detections must be an object: {detections_path}"
+            )
         value = cast(dict[str, object], value)
+
         documents: list[ParsedDocument] = []
         for image_name, raw_components in value.items():
             if not isinstance(raw_components, list):
@@ -42,11 +45,13 @@ class DocLayoutAdapter:
             page_id = Path(image_name).stem
             image_path = images_dir / image_name if images_dir is not None else None
             width, height = _image_size(image_path)
+
             ocr_blocks = (
-                ocr_reader.read(page_id, image_path)
-                if ocr_reader is not None and image_path is not None
+                ocr_provider.read(page_id, image_path)
+                if ocr_provider is not None and image_path is not None
                 else []
             )
+
             components = _components(
                 [
                     cast(dict[str, Any], item)
@@ -57,86 +62,27 @@ class DocLayoutAdapter:
                 page_id=page_id,
                 ocr_blocks=ocr_blocks,
             )
-            documents.append(ParsedDocument(
-                document_id=page_id,
-                pages=[ParsedPage(
-                    page_id=page_id,
-                    image_path=str(image_path) if image_path is not None else None,
-                    width=width,
-                    height=height,
-                    components=components,
-                )],
-                metadata={"source": "doclayout", "detections": str(detections_path)},
-            ))
-        return documents
 
-    def parse_dataset_manifest(
-        self,
-        manifest_path: Path,
-        images_dir: Path,
-        detections_path: Path,
-        ocr_reader: OCRReader | None = None,
-    ) -> list[ParsedDocument]:
-        raw_detections: object = json.loads(
-            detections_path.read_text(encoding="utf-8")
-        )
-        if not isinstance(raw_detections, dict):
-            raise ValueError(f"DocLayout detections must be an object: {detections_path}")
-        detections: dict[str, object] = cast(dict[str, object], raw_detections)
-        documents: list[ParsedDocument] = []
-        with manifest_path.open(encoding="utf-8") as handle:
-            for line_number, line in enumerate(handle, 1):
-                if not line.strip():
-                    continue
-                try:
-                    raw_value: object = json.loads(line)
-                except json.JSONDecodeError as exc:
-                    raise ValueError(
-                        f"Invalid JSON in dataset manifest {manifest_path}:{line_number}: {exc}"
-                    ) from exc
-                try:
-                    entry = DatasetManifestEntry.model_validate(raw_value)
-                except ValidationError as exc:
-                    raise ValueError(
-                        f"Invalid document manifest entry: {manifest_path}:{line_number}: {exc}"
-                    ) from exc
-                document_id = entry.doc_id
-                pages: list[ParsedPage] = []
-                for page_id in entry.page_ids:
-                    image_path = images_dir / f"{page_id}.jpg"
-                    if not image_path.is_file():
-                        raise FileNotFoundError(f"Page image not found: {image_path}")
-                    raw_components: object = detections.get(image_path.name, [])
-                    if not isinstance(raw_components, list):
-                        raise ValueError(f"Invalid detections for {image_path.name}")
-                    raw_components = cast(list[object], raw_components)
-                    ocr_blocks = (
-                        ocr_reader.read(page_id, image_path)
-                        if ocr_reader is not None
-                        else []
-                    )
-                    width, height = _image_size(image_path)
-                    pages.append(ParsedPage(
-                        page_id=page_id,
-                        image_path=str(image_path),
-                        width=width,
-                        height=height,
-                        components=_components(
-                            [
-                                cast(dict[str, Any], item)
-                                for item in raw_components
-                                if isinstance(item, dict)
-                            ],
-                            document_id=document_id,
+            documents.append(
+                ParsedDocument(
+                    document_id=page_id,
+                    pages=[
+                        ParsedPage(
                             page_id=page_id,
-                            ocr_blocks=ocr_blocks,
-                        ),
-                    ))
-                documents.append(ParsedDocument(
-                    document_id=document_id,
-                    pages=pages,
-                    metadata={"source": "doclayout", "manifest": str(manifest_path)},
-                ))
+                            image_path=str(image_path)
+                            if image_path is not None
+                            else None,
+                            width=width,
+                            height=height,
+                            components=components,
+                        )
+                    ],
+                    metadata={
+                        "source": "doclayout",
+                        "detections": str(detections_path),
+                    },
+                )
+            )
         return documents
 
     def parse_dataset_entry(
@@ -145,7 +91,7 @@ class DocLayoutAdapter:
         images_dir: Path,
         detections: dict[str, list[dict[str, Any]]],
         manifest_path: Path,
-        ocr_reader: OCRReader | None = None,
+        ocr_provider: OCRProvider | None = None,
     ) -> ParsedDocument:
         document_id = value.doc_id
         pages: list[ParsedPage] = []
@@ -154,23 +100,23 @@ class DocLayoutAdapter:
             if not image_path.is_file():
                 raise FileNotFoundError(f"Page image not found: {image_path}")
             ocr_blocks = (
-                ocr_reader.read(page_id, image_path)
-                if ocr_reader is not None
-                else []
+                ocr_provider.read(page_id, image_path) if ocr_provider is not None else []
             )
             width, height = _image_size(image_path)
-            pages.append(ParsedPage(
-                page_id=page_id,
-                image_path=str(image_path),
-                width=width,
-                height=height,
-                components=_components(
-                    detections.get(image_path.name, []),
-                    document_id=document_id,
+            pages.append(
+                ParsedPage(
                     page_id=page_id,
-                    ocr_blocks=ocr_blocks,
-                ),
-            ))
+                    image_path=str(image_path),
+                    width=width,
+                    height=height,
+                    components=_components(
+                        detections.get(image_path.name, []),
+                        document_id=document_id,
+                        page_id=page_id,
+                        ocr_blocks=ocr_blocks,
+                    ),
+                )
+            )
         return ParsedDocument(
             document_id=document_id,
             pages=pages,
@@ -183,7 +129,9 @@ def _component(
     ocr_blocks: list[OCRBlock] | None = None,
     component_id: str | None = None,
 ) -> ParsedComponent:
-    metadata = dict(value.metadata)
+    metadata: dict[str, Any] = {"label": value.label}
+    if value.confidence is not None:
+        metadata["confidence"] = value.confidence
     if value.role is not None:
         metadata["role"] = value.role
     if ocr_blocks:
@@ -194,11 +142,7 @@ def _component(
         level="coarse",
         bbox=value.bbox,
         order=value.order,
-        content=(
-            "\n".join(block.text for block in ocr_blocks)
-            if ocr_blocks
-            else None
-        ),
+        content=("\n".join(block.text for block in ocr_blocks) if ocr_blocks else None),
         metadata=metadata,
     )
 
@@ -220,19 +164,20 @@ def _components(
         matched_blocks = (
             []
             if parsed_item.component_type == "image"
-            else match_text_to_components(parsed_item.bbox, ocr_blocks)
+            else contained_blocks(parsed_item.bbox, ocr_blocks)
         )
-        components.append(_component(
-            parsed_item,
-            matched_blocks,
-            component_id=f"{document_id}_{page_id}_c{index:02d}",
-        ))
+        components.append(
+            _component(
+                parsed_item,
+                matched_blocks,
+                component_id=f"{document_id}_{page_id}_c{index:02d}",
+            )
+        )
     components, _ = dedupe_components(components)
     return _attach_captions(components)
 
 
 def _attach_captions(components: list[ParsedComponent]) -> list[ParsedComponent]:
-    """Merge caption/footnote text into the nearest target and drop the node."""
     kept: list[ParsedComponent] = []
     for component in components:
         label = str(component.metadata.get("label") or "")
@@ -251,9 +196,9 @@ def _attach_captions(components: list[ParsedComponent]) -> list[ParsedComponent]
         )
         target = next(
             (
-                other for other in components
-                if other.component_id is not None
-                and other.component_id == target_id
+                other
+                for other in components
+                if other.component_id is not None and other.component_id == target_id
             ),
             None,
         )
@@ -274,16 +219,15 @@ def _image_size(path: Path | None) -> tuple[int | None, int | None]:
     if path is None or not path.is_file():
         return None, None
     try:
-        with Image.open(path) as image:
-            width, height = image.size
+        return image_size(path)
     except OSError:
         return None, None
-    return int(width), int(height)
 
 
 def _average_confidence(blocks: list[OCRBlock]) -> float | None:
     confidences = [
-        block.confidence for block in blocks
+        block.confidence
+        for block in blocks
         if isinstance(block.confidence, (int, float))
     ]
     return sum(confidences) / len(confidences) if confidences else None

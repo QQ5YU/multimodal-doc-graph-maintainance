@@ -1,22 +1,21 @@
-from collections.abc import Mapping
 from typing import cast
 
 from pydantic import (
     BaseModel,
-    Field,
     field_validator,
     model_validator,
 )
 
-from ...models import ParsedComponentType
+from ...models import BBox, ParsedComponentType
+from .helpers import component_bbox
 from .roles import role_for_label
 
 
 class DocLayoutObjectInput(BaseModel):
     label: str
-    bbox: tuple[float, float, float, float] | None = None
+    bbox: BBox | None = None
     order: int | None = None
-    metadata: dict[str, object] = Field(default_factory=dict, exclude=True)
+    confidence: float | None = None
 
     @model_validator(mode="before")
     @classmethod
@@ -25,8 +24,7 @@ class DocLayoutObjectInput(BaseModel):
             raise ValueError("DocLayout object must be a mapping")
         fields = cast(dict[str, object], value)
         data = dict(fields)
-        data["bbox"] = _component_bbox(fields)
-        data["metadata"] = dict(fields)
+        data["bbox"] = component_bbox(fields)
         return data
 
     @field_validator("label", mode="before")
@@ -41,35 +39,23 @@ class DocLayoutObjectInput(BaseModel):
     def _normalize_order(cls, value: object) -> int | None:
         return value if isinstance(value, int) and not isinstance(value, bool) else None
 
+    @field_validator("confidence", mode="before")
+    @classmethod
+    def _normalize_confidence(cls, value: object) -> float | None:
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            return None
+        return float(value)
+
     @property
     def component_type(self) -> ParsedComponentType:
         return (
-            "table" if self.label == "table"
-            else "image" if self.label in {"figure", "image", "picture"}
+            "table"
+            if self.label == "table"
+            else "image"
+            if self.label in {"figure", "image", "picture"}
             else "paragraph"
         )
 
     @property
     def role(self) -> str | None:
         return role_for_label(self.label)
-
-
-def _component_bbox(value: Mapping[str, object]) -> tuple[float, float, float, float] | None:
-    bbox_value = value.get("bbox")
-    if not isinstance(bbox_value, list):
-        return None
-    bbox = cast(list[object], bbox_value)
-    if len(bbox) != 4:
-        return None
-    if any(
-        isinstance(item, bool) or not isinstance(item, (int, float, str))
-        for item in bbox
-    ):
-        raise ValueError("DocLayout bbox must contain four numbers")
-    values = tuple(
-        float(item) for item in bbox
-        if isinstance(item, (int, float, str)) and not isinstance(item, bool)
-    )
-    if len(values) != 4:
-        return None
-    return values

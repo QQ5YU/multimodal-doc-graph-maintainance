@@ -3,17 +3,14 @@ from __future__ import annotations
 
 from collections import defaultdict
 from collections.abc import Callable, Sequence
-from typing import Any, cast
+from typing import Any
 
-from ...models import ParsedComponent
+from ...models import BBox, ParsedComponent
 
 IOU_THRESHOLD = 0.8
 CONTAIN_THRESHOLD = 0.9
 SAME_SIZE_RATIO = 0.9
 STRUCTURAL_ROLES = frozenset({"table", "figure", "formula"})
-
-BBox = tuple[float, float, float, float]
-
 
 def area(bbox: BBox) -> float:
     return max(0.0, bbox[2] - bbox[0]) * max(0.0, bbox[3] - bbox[1])
@@ -56,23 +53,6 @@ def dedupe_components(
         ),
         structural=lambda c: c.metadata.get("role") in STRUCTURAL_ROLES,
         has_children=lambda c: bool(c.children),
-    )
-
-
-def dedupe_dicts(
-    components: Sequence[dict[str, Any]],
-) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    return _dedupe(
-        list(components),
-        bbox=_dict_bbox,
-        rank=lambda c: (
-            bool(c.get("children")),
-            _confidence(_metadata(c)),
-            _metadata(c).get("role") in STRUCTURAL_ROLES,
-            _dict_area(c),
-        ),
-        structural=lambda c: _metadata(c).get("role") in STRUCTURAL_ROLES,
-        has_children=lambda c: bool(c.get("children")),
     )
 
 
@@ -165,34 +145,6 @@ def _drop_contained[T](
     return [item for index, item in enumerate(items) if index in kept], removed
 
 
-def _metadata(component: dict[str, Any]) -> dict[str, Any]:
-    metadata = component.get("metadata")
-    return cast(dict[str, Any], metadata) if isinstance(metadata, dict) else {}
-
-
 def _confidence(metadata: dict[str, Any]) -> float:
     value = metadata.get("confidence")
     return float(value) if isinstance(value, (int, float)) else 0.0
-
-
-def _dict_bbox(component: dict[str, Any]) -> BBox | None:
-    value = component.get("bbox")
-    if not isinstance(value, list):
-        return None
-    coordinates = cast(list[Any], value)
-    if len(coordinates) != 4:
-        return None
-    try:
-        return (
-            float(coordinates[0]),
-            float(coordinates[1]),
-            float(coordinates[2]),
-            float(coordinates[3]),
-        )
-    except (TypeError, ValueError):
-        return None
-
-
-def _dict_area(component: dict[str, Any]) -> float:
-    bbox = _dict_bbox(component)
-    return area(bbox) if bbox else 0.0
